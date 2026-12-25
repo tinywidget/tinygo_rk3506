@@ -1,0 +1,65 @@
+# tinygo_rk3506
+
+TinyGo without an operating system on the Rockchip RK3506 (three Cortex-A7
+cores), for the Luckfox Lyra Zero W. For TinyGo 0.45.0.
+
+**Status:** goroutines, floating point, garbage collection, sleep, the MMU with
+caches, and crash messages work on the board and in QEMU's Cortex-A7. There is
+no `machine` support yet, no interrupts, and only one core is used.
+
+## How it works
+
+TinyGo has no Cortex-A target, so `tools/mkroot.sh` makes a copy of the
+installed TinyGo in `build/tinygoroot` (links, not files) and adds the files
+in `tinygo/`. The installed TinyGo isn't changed.
+
+- `tinygo/targets/cortex-a7.s`: startup and exception vectors
+- `tinygo/src/runtime/runtime_cortexa.go`: the runtime; `runtime_rk3506.go`
+  and `runtime_a7virt.go` hold what differs between the board and QEMU
+- `tinygo/src/internal/task/task_stack_cortexa.*`: the goroutine switch.
+  TinyGo's own one for ARM doesn't save d8-d15, so goroutines damage each
+  other's floating-point values
+- `cmd/run`: loads a program into the board's RAM over serial
+
+## Run on the board
+
+Connect a 3.3 V serial adapter that can do 1500000 baud to UART0. We use a
+XIAO RP2350 with Raspberry Pi's `debugprobe_on_pico2.uf2` (v2.3.1):
+D9 to the Lyra's RX, D3 to its TX, GND to GND.
+
+    tools/build.sh rk3506 ./cmd/selftest
+    go run ./cmd/run build/selftest-rk3506.bin
+
+Then power the board off and on, without holding BOOT. `run` stops the boot
+at the prompt of the board's own U-Boot, types in a small receiver
+(`tools/loader`) with U-Boot's `mw` command, and sends the program to it.
+Nothing is written to flash: power off and on, and the board starts Linux as
+before.
+
+Ctrl-C on the serial port restarts the board while a program of ours sleeps,
+reads input or has ended, so the next `run` needs no power cycle.
+
+## Run in QEMU
+
+    tools/build.sh a7virt ./cmd/selftest
+    qemu-system-arm -M virt -cpu cortex-a7 -m 128 -nographic -kernel build/selftest-a7virt.elf
+
+`cmd/crash` reads a bad address on purpose, to show the crash message.
+
+## Memory
+
+RAM is mapped cached and the devices from 0xFF000000 uncached. Anything else,
+including the first MB, faults, so a nil pointer gives a crash message. The
+MMU has to be on: with it off, the atomic instructions that Go needs fault.
+
+| Address | Use |
+|---|---|
+| 0x00001000 | OP-TEE, Rockchip's secure firmware (don't touch) |
+| 0x02080000 | our program, then its heap, up to 0x06080000 |
+| 0x03000000 | the receiver, only while loading |
+| 0x1C4FB170 and up | U-Boot; its framebuffer for the display is at 0x1D900000 |
+
+## Sources
+
+- RK3506 TRM Part 1: https://github.com/DeciHD/rockchip_docs
+- Rockchip HAL (BSD-3): https://github.com/ArmSoM/rk3506-rkr4.2-sdk
