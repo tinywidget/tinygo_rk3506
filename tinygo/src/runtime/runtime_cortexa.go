@@ -4,7 +4,10 @@
 // (runtime_a7virt.go, runtime_rk3506.go) supply the serial port and the timer rate.
 package runtime
 
-import "unsafe"
+import (
+	"runtime/interrupt"
+	"unsafe"
+)
 
 const zeroSizeAllocPtr uintptr = 16
 
@@ -30,6 +33,16 @@ func main() {
 //
 //export a7_cntpct
 func cntpct() uint64
+
+// sync/atomic.Value stores in two steps, and calls these so that nothing else
+// runs in between. The program uses one core, so turning interrupts off will do.
+var procPinned interrupt.State
+
+//go:linkname procPin sync/atomic.runtime_procPin
+func procPin() { procPinned = interrupt.Disable() }
+
+//go:linkname procUnpin sync/atomic.runtime_procUnpin
+func procUnpin() { interrupt.Restore(procPinned) }
 
 func ticks() timeUnit { return timeUnit(cntpct()) }
 
