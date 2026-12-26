@@ -20,7 +20,7 @@ an upright 480x800 picture onto the display when that stands on its side.
 `usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
 AIC8800DC) are on. It polls, and does control and bulk transfers with
 high-speed devices. The driver for the chip has its own repository,
-[tiny_aic8800](../tiny_aic8800). With it, Go's `net` works over Wi-Fi.
+[tiny_aic8800](https://github.com/tinywidget/tiny_aic8800). With it, Go's `net` works over Wi-Fi.
 
 `flash` reads, erases and writes the board's own flash, a Winbond W25N02KV. It
 relies on U-Boot for the controller's clock and pins. The weather app keeps its
@@ -62,11 +62,32 @@ prints, reads input or has ended, so the next `run` needs no power cycle. Other
 keys that you type into `run` go to the program.
 
 `tools/build.sh` also builds packages of other modules. The weather app
-[tinyweather](../tinyweather), made with TinyWidget, is 7.7 MB, mostly pictures,
-and takes about 50 seconds to load:
+[tinyweather](https://github.com/tinywidget/tinyweather), made with
+[TinyWidget](https://github.com/tinywidget/tinywidget), is 7.7 MB, mostly pictures,
+and takes about 50 seconds to load. With it, TinyWidget and tiny_aic8800 next to
+this folder:
 
     tools/build.sh rk3506 ../tinyweather
     go run ./cmd/run build/tinyweather-rk3506.elf
+
+## How fast it is
+
+Measured on the board, on one core. A picture is 480x800 pixels in RGB565, 768,000
+bytes.
+
+| | Time |
+|---|---|
+| Copy a picture in memory (`cmd/memtest`) | 0.8 ms |
+| Clear one | 0.3 ms |
+| Turn one onto the display with the CPU (`cmd/rgatest`) | 3.3 ms |
+| Turn one with the 2D engine | 1.1 ms, the CPU is busy for 0.25 ms of it |
+| Decode a JPEG of 640x480 with Go's `image/jpeg` | 25.6 ms |
+| Decode one of 1280x720 | 71.9 ms |
+| Download over Wi-Fi, with tiny_aic8800 | about 500 KB/s |
+
+The weather app scrolls at the display's 60 frames per second, with 2.2 ms of work
+per frame. Its README has
+[the details](https://github.com/tinywidget/tinyweather#how-fast-it-is).
 
 ## Run in QEMU
 
