@@ -15,6 +15,10 @@ link. For that, the MIPI display in `luckfox-config` has to be an 800x480 one.
 It also reads the first finger from the display's touch chip, and `Turn` copies
 an upright 480x800 picture onto the display when that stands on its side.
 
+`usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
+AIC8800DC) are on. It polls, and does control and bulk transfers with
+high-speed devices. There is no Wi-Fi driver yet.
+
 ## How it works
 
 TinyGo has no Cortex-A target, so `tools/mkroot.sh` makes a copy of the
@@ -67,7 +71,7 @@ and takes about 50 seconds to load:
 `cmd/memtest` checks and measures the routines in `memory-a7.s`.
 
 On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
-and `cmd/touchtest` draws where you touch.
+`cmd/touchtest` draws where you touch, and `cmd/usbtest` lists the USB devices.
 
 The target's name for the compiler ends in `linux-gnueabihf`, though there is
 no Linux. With another name, TinyGo builds the C library to take floats in
