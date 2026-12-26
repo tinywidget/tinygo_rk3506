@@ -52,6 +52,9 @@ func (e *RefusedError) Error() string {
 // random fills b, with the chip's generator on the board.
 var random = func(b []byte) error { return errRandom }
 
+// Random fills b with numbers fit for keys, from the RK3506's generator.
+func Random(b []byte) error { return random(b) }
+
 // network is the part of Chip about the connection.
 type network struct {
 	login     *login // nil in an open network

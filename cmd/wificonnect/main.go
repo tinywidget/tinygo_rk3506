@@ -2,9 +2,9 @@
 
 //go:build rk3506
 
-// Command wificonnect connects to a Wi-Fi network, gets an address by DHCP and
-// pings the router. Run tools/firmware.sh first, and write the network into
-// network.txt in this folder, which git ignores:
+// Command wificonnect joins a Wi-Fi network and fetches pages from the
+// internet with net/http. Run tools/firmware.sh first, and write the network
+// into network.txt in this folder, which git ignores:
 //
 //	name=My network
 //	password=my password
@@ -15,12 +15,16 @@ package main
 import (
 	_ "embed"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"strings"
 	"time"
 
 	"tinygo_rk3506/aic8800"
 	"tinygo_rk3506/aic8800/firmware"
 	"tinygo_rk3506/usb"
+	"tinygo_rk3506/wifinet"
 )
 
 //go:embed network.txt
@@ -64,22 +68,52 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	l, err := wifinet.New(c, info.Address, "lyra")
+	if err != nil {
+		return err
+	}
 	for round := 1; round <= 3; round++ {
 		begin := time.Now()
-		n, err := c.Connect(name, password)
+		if err := l.Join(name, password); err != nil {
+			return err
+		}
+		s := l.Status()
+		fmt.Printf("round %d: joined in %d ms, address %v, %d dBm\n", round, time.Since(begin).Milliseconds(), s.Address, s.Network.Signal)
+		begin = time.Now()
+		a, err := net.ResolveTCPAddr("tcp", "example.com:80")
 		if err != nil {
 			return err
 		}
-		fmt.Printf("round %d: connected in %d ms, channel %d, %d dBm, %v\n", round, time.Since(begin).Milliseconds(), n.Channel, n.Signal, n.Security)
-		p := peer{c: c, mac: info.Address}
-		begin = time.Now()
-		if err := p.dhcp(uint32(round) + uint32(time.Now().UnixNano())); err != nil {
-			return err
-		}
-		fmt.Printf("  address %v, router %v, in %d ms\n", p.ip, p.router, time.Since(begin).Milliseconds())
-		if err := p.ping(20); err != nil {
-			return err
+		fmt.Printf("  example.com:80 is %v, in %d ms\n", a, time.Since(begin).Milliseconds())
+		for _, url := range []string{
+			"http://example.com/",
+			"http://api.open-meteo.com/v1/forecast?latitude=0&longitude=0&current=temperature_2m",
+			"http://speed.cloudflare.com/__down?bytes=3000000",
+		} {
+			if err := fetch(url); err != nil {
+				return fmt.Errorf("%s: %w", url, err)
+			}
 		}
 	}
-	return c.Disconnect()
+	return l.Leave()
+}
+
+func fetch(url string) error {
+	begin := time.Now()
+	r, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	first := time.Since(begin)
+	n, err := io.Copy(io.Discard, r.Body)
+	if err != nil {
+		return fmt.Errorf("after %d bytes: %w", n, err)
+	}
+	all := time.Since(begin)
+	fmt.Printf("  %s: %s, %d bytes, headers after %d ms, all after %d ms\n", url, r.Status, n, first.Milliseconds(), all.Milliseconds())
+	if r.StatusCode != 200 {
+		return fmt.Errorf("status %s", r.Status)
+	}
+	return nil
 }

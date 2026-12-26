@@ -22,9 +22,15 @@ AIC8800DC) are on. It polls, and does control and bulk transfers with
 high-speed devices. `aic8800` loads the Wi-Fi chip's firmware, starts it,
 calibrates the radio and lists the networks around, in 1.2 seconds in all.
 `Connect` logs in to a network with WPA2 or without a password, and `Send` and
-`Receive` pass Ethernet frames. TCP and the like have to come from elsewhere.
-There is no WPA3, and only 802.11n on 20 MHz. `UseAntenna` chooses between the
-board's own antenna and the one on its connector.
+`Receive` pass Ethernet frames. There is no WPA3, and only 802.11n on 20 MHz.
+`UseAntenna` chooses between the board's own antenna and the one on its
+connector.
+
+`wifinet` puts the internet on top, with
+[lneto](https://github.com/soypat/lneto): `Join` connects and gets an address by
+DHCP, and from then on Go's `net` and `net/http` work, with TCP, UDP and DNS on
+IPv4. There is no TLS, so no https. When the connection is lost, `Status` says
+so, open TCP connections fail, and the program has to call `Join` again.
 
 The firmware isn't in this repository, because its license terms aren't clear:
 `tools/firmware.sh` downloads it. `aic8800` is based on AICSemi's Linux driver,
@@ -42,7 +48,7 @@ in `tinygo/`. The installed TinyGo isn't changed.
   and `runtime_a7virt.go` hold what differs between the board and QEMU
 - `tinygo/src/internal/task/task_stack_cortexa.*`: the goroutine switch.
   TinyGo's own one for ARM doesn't save d8-d15, so goroutines damage each
-  other's floating-point values
+  other's floating-point values, and the stacks have to be aligned to 8 bytes
 - `tinygo/targets/memory-a7.s`: memcpy, memmove, memset and turning a picture,
   with NEON. TinyGo's own ones for this target go byte by byte
 - `cmd/run`: loads a program into the board's RAM over serial
@@ -87,8 +93,8 @@ On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
 `cmd/wifitest` reads the Wi-Fi chip's ID, `cmd/wifistart` starts the chip several
 times, and `cmd/wifiscan` lists the networks that each antenna hears.
 `cmd/wificonnect` connects to the network in `cmd/wificonnect/network.txt`, which
-git ignores (lines `name=` and `password=`), gets an address and pings the
-router. The password is then also in the program in `build`. The last three need
+git ignores (lines `name=` and `password=`), and fetches pages from the
+internet. The password is then also in the program in `build`. The last three need
 `tools/firmware.sh` first.
 
 The target's name for the compiler ends in `linux-gnueabihf`, though there is
