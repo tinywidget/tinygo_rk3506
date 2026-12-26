@@ -123,3 +123,8 @@ MMU has to be on: with it off, the atomic instructions that Go needs fault.
 
 - RK3506 TRM Part 1: https://github.com/DeciHD/rockchip_docs
 - Rockchip HAL (BSD-3): https://github.com/ArmSoM/rk3506-rkr4.2-sdk
+
+## License
+
+Copyright 2026 John Harris. Licensed under the Apache License, Version 2.0, see
+[LICENSE](LICENSE). [THIRD_PARTY.md](THIRD_PARTY.md) lists what comes from others.
