@@ -22,6 +22,10 @@ AIC8800DC) are on. It polls, and does control and bulk transfers with
 high-speed devices. The driver for the chip has its own repository,
 [tiny_aic8800](../tiny_aic8800). With it, Go's `net` works over Wi-Fi.
 
+`flash` reads, erases and writes the board's own flash, a Winbond W25N02KV. It
+relies on U-Boot for the controller's clock and pins. The weather app keeps its
+settings there. `cmd/flashtest` tests it on two empty blocks.
+
 ## How it works
 
 TinyGo has no Cortex-A target, so `tools/mkroot.sh` makes a copy of the
@@ -50,8 +54,8 @@ D9 to the Lyra's RX, D3 to its TX, GND to GND.
 Then power the board off and on, without holding BOOT. `run` stops the boot
 at the prompt of the board's own U-Boot, types in a small receiver
 (`tools/loader`) with U-Boot's `mw` command, and sends the program to it.
-Nothing is written to flash: power off and on, and the board starts Linux as
-before.
+`run` writes nothing to flash: power off and on, and the board starts what is on
+it as before.
 
 Ctrl-C on the serial port restarts the board while a program of ours sleeps,
 prints, reads input or has ended, so the next `run` needs no power cycle. Other
