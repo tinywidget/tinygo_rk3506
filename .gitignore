@@ -1,2 +1,3 @@
 build/
 aic8800/firmware/*.bin*
+cmd/wificonnect/network.txt

@@ -50,6 +50,11 @@ const (
 	wpa     = "\xDD\x04\x00\x50\xF2\x01"
 )
 
+func same(a, b Network) bool {
+	a.rsn, b.rsn = "", ""
+	return a == b
+}
+
 func TestParseResult(t *testing.T) {
 	for _, x := range []struct {
 		elements  string
@@ -70,7 +75,7 @@ func TestParseResult(t *testing.T) {
 		{"\x00\x04home\x03\xFFx", false, Network{Name: "home", Channel: 6}}, // cut off
 	} {
 		x.want.BSSID, x.want.Signal = [6]byte{2, 0, 0, 0, 0, 9}, -60
-		if got, ok := parseResult(result(9, -60, x.encrypted, x.elements)); !ok || got != x.want {
+		if got, ok := parseResult(result(9, -60, x.encrypted, x.elements)); !ok || !same(got, x.want) {
 			t.Errorf("%q: %+v", x.elements, got)
 		}
 	}
@@ -122,9 +127,9 @@ func TestScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Network{
-		{"", [6]byte{2, 0, 0, 0, 0, 2}, 6, -40, WPA2},
-		{"long", [6]byte{2, 0, 0, 0, 0, 3}, 6, -50, NoSecurity},
-		{"a", [6]byte{2, 0, 0, 0, 0, 1}, 6, -70, NoSecurity},
+		{"", [6]byte{2, 0, 0, 0, 0, 2}, 6, -40, WPA2, psk},
+		{"long", [6]byte{2, 0, 0, 0, 0, 3}, 6, -50, NoSecurity, ""},
+		{"a", [6]byte{2, 0, 0, 0, 0, 1}, 6, -70, NoSecurity, ""},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)

@@ -20,9 +20,11 @@ an upright 480x800 picture onto the display when that stands on its side.
 `usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
 AIC8800DC) are on. It polls, and does control and bulk transfers with
 high-speed devices. `aic8800` loads the Wi-Fi chip's firmware, starts it,
-calibrates the radio and lists the networks around, in 1.2 seconds in all. It
-can't connect to one yet. `UseAntenna` chooses between the board's own antenna
-and the one on its connector.
+calibrates the radio and lists the networks around, in 1.2 seconds in all.
+`Connect` logs in to a network with WPA2 or without a password, and `Send` and
+`Receive` pass Ethernet frames. TCP and the like have to come from elsewhere.
+There is no WPA3, and only 802.11n on 20 MHz. `UseAntenna` chooses between the
+board's own antenna and the one on its connector.
 
 The firmware isn't in this repository, because its license terms aren't clear:
 `tools/firmware.sh` downloads it. `aic8800` is based on AICSemi's Linux driver,
@@ -83,8 +85,11 @@ and takes about 50 seconds to load:
 On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
 `cmd/touchtest` draws where you touch, `cmd/usbtest` lists the USB devices,
 `cmd/wifitest` reads the Wi-Fi chip's ID, `cmd/wifistart` starts the chip several
-times, and `cmd/wifiscan` lists the networks that each antenna hears. The last
-two need `tools/firmware.sh` first.
+times, and `cmd/wifiscan` lists the networks that each antenna hears.
+`cmd/wificonnect` connects to the network in `cmd/wificonnect/network.txt`, which
+git ignores (lines `name=` and `password=`), gets an address and pings the
+router. The password is then also in the program in `build`. The last three need
+`tools/firmware.sh` first.
 
 The target's name for the compiler ends in `linux-gnueabihf`, though there is
 no Linux. With another name, TinyGo builds the C library to take floats in

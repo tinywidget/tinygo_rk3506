@@ -54,6 +54,8 @@ type Network struct {
 	Channel  int
 	Signal   int // in dBm: -40 is strong, -90 hardly usable
 	Security Security
+
+	rsn string // the element in which it says how to log in
 }
 
 // channel appends the description of a 2.4 GHz channel. Not all countries
@@ -129,7 +131,7 @@ func (c *Chip) startNetwork(address [6]byte) error {
 	if a[0] != 0 {
 		return errRefused
 	}
-	c.station = a[1]
+	c.station, c.address = a[1], address
 	return nil
 }
 
@@ -169,7 +171,7 @@ func (c *Chip) Scan() ([]Network, error) {
 		if time.Since(start) > 10*time.Second {
 			return found, errScan
 		}
-		if err := c.receive(c.event); err != nil {
+		if err := c.receive(c.message); err != nil {
 			return found, err
 		}
 		time.Sleep(time.Millisecond)
@@ -231,7 +233,7 @@ func parseResult(p []byte) (Network, bool) {
 		case e[0] == 3 && len(v) == 1: // a neighbour can be heard on the wrong channel
 			n.Channel = int(v[0])
 		case e[0] == 48:
-			n.Security = rsnSecurity(v)
+			n.Security, n.rsn = parseRSN(v).security(), string(e[:2+len(v)])
 		case e[0] == 221 && len(v) >= 4 && string(v[:4]) == "\x00\x50\xF2\x01" && n.Security == WEP:
 			n.Security = WPA
 		}
@@ -239,47 +241,68 @@ func parseResult(p []byte) (Network, bool) {
 	return n, true
 }
 
-// rsnSecurity reads the element in which a network says how to log in.
-func rsnSecurity(v []byte) Security {
-	// Version, group cipher, a list of ciphers, a list of login methods.
+// rsn is what a network's element about logging in says.
+type rsn struct {
+	group              byte // the cipher for broadcasts, 4 is AES-CCMP
+	ccmp               bool // offers AES-CCMP for the rest
+	psk, sae, accounts bool
+	plainPSK           bool // psk without extras
+	needsPMF           bool // wants protected management frames
+}
+
+func parseRSN(v []byte) (r rsn) {
+	// Version, group cipher, a list of ciphers, a list of login methods, flags.
+	const ours = "\x00\x0F\xAC"
 	next := func() (list []byte) {
 		if len(v) < 2 {
 			return nil
 		}
 		n := int(binary.LittleEndian.Uint16(v)) * 4
 		if n > len(v)-2 {
+			v = nil
 			return nil
 		}
 		list, v = v[2:2+n], v[2+n:]
 		return list
 	}
 	if len(v) < 6 {
-		return OtherSecurity
+		return r
+	}
+	if string(v[2:5]) == ours {
+		r.group = v[5]
 	}
 	v = v[6:]
-	next()
-	var psk, sae, accounts bool
 	for l := next(); len(l) >= 4; l = l[4:] {
-		if string(l[:3]) != "\x00\x0F\xAC" {
+		r.ccmp = r.ccmp || string(l[:4]) == ours+"\x04"
+	}
+	for l := next(); len(l) >= 4; l = l[4:] {
+		if string(l[:3]) != ours {
 			continue
 		}
 		switch l[3] {
-		case 2, 4, 6:
-			psk = true
+		case 2:
+			r.psk, r.plainPSK = true, true
+		case 4, 6:
+			r.psk = true
 		case 8, 9, 24, 25:
-			sae = true
+			r.sae = true
 		case 1, 3, 5, 11, 12, 13:
-			accounts = true
+			r.accounts = true
 		}
 	}
+	r.needsPMF = len(v) >= 2 && v[0]&0x40 != 0
+	return r
+}
+
+func (r rsn) security() Security {
 	switch {
-	case psk && sae:
+	case r.psk && r.sae:
 		return WPA2WPA3
-	case psk:
+	case r.psk:
 		return WPA2
-	case sae:
+	case r.sae:
 		return WPA3
-	case accounts:
+	case r.accounts:
 		return Enterprise
 	}
 	return OtherSecurity
