@@ -14,6 +14,8 @@ but it relies on U-Boot for the clocks of the display controller and the MIPI
 link. For that, the MIPI display in `luckfox-config` has to be an 800x480 one.
 It also reads the first finger from the display's touch chip, and `Turn` copies
 an upright 480x800 picture onto the display when that stands on its side.
+`OpenTurner` does the same with the chip's 2D engine (RGA2), in 1.1 ms instead of
+3.3 for the whole picture. `cmd/rgatest` checks and measures that.
 
 `usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
 AIC8800DC) are on. It polls, and does control and bulk transfers with
