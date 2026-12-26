@@ -40,8 +40,8 @@ tinygo_swapTask:
     // r0 = newStack uintptr
     // r1 = oldStack *uintptr
 
-    // Save all callee-saved registers:
-    push {r4-r11, lr}
+    // Save all callee-saved registers, and r3 to keep the stack aligned:
+    push {r3-r11, lr}
     vpush {d8-d15}
 
     // Save the current stack pointer in oldStack.
@@ -53,4 +53,4 @@ tinygo_swapTask:
     // Load state from new task and branch to the previous position in the
     // program.
     vpop {d8-d15}
-    pop {r4-r11, pc}
+    pop {r3-r11, pc}

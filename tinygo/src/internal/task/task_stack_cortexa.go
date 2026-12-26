@@ -12,6 +12,10 @@ var systemStack uintptr
 type calleeSavedRegs struct {
 	d8 [8]uint64 // d8-d15, saved by vpush
 
+	// Only here to make the size a multiple of 8. Otherwise Go rounds it up, and
+	// the stacks of goroutines aren't aligned to 8 bytes as compilers expect.
+	r3 uintptr
+
 	r4  uintptr
 	r5  uintptr
 	r6  uintptr
