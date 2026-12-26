@@ -19,8 +19,13 @@ an upright 480x800 picture onto the display when that stands on its side.
 
 `usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
 AIC8800DC) are on. It polls, and does control and bulk transfers with
-high-speed devices. `aic8800` can read the Wi-Fi chip's ID and memory, but
-there is no Wi-Fi yet.
+high-speed devices. `aic8800` loads the Wi-Fi chip's firmware, starts it and
+calibrates the radio, in half a second. It can't scan or connect yet.
+
+The firmware isn't in this repository, because its license terms aren't clear:
+`tools/firmware.sh` downloads it. `aic8800` is based on AICSemi's Linux driver,
+so it and programs that contain it are under the GPL, version 2 (see
+`aic8800/LICENSE`).
 
 ## How it works
 
@@ -74,8 +79,9 @@ and takes about 50 seconds to load:
 `cmd/memtest` checks and measures the routines in `memory-a7.s`.
 
 On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
-`cmd/touchtest` draws where you touch, `cmd/usbtest` lists the USB devices, and
-`cmd/wifitest` reads the Wi-Fi chip's ID.
+`cmd/touchtest` draws where you touch, `cmd/usbtest` lists the USB devices,
+`cmd/wifitest` reads the Wi-Fi chip's ID, and `cmd/wifistart` starts the chip
+(run `tools/firmware.sh` first).
 
 The target's name for the compiler ends in `linux-gnueabihf`, though there is
 no Linux. With another name, TinyGo builds the C library to take floats in

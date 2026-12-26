@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
 // Package aic8800 talks to the AIC8800DC, the Wi-Fi and Bluetooth chip of the
-// Luckfox Lyra Zero W. So far it only reads the chip's memory.
+// Luckfox Lyra Zero W. So far it loads the firmware and calibrates the radio.
 //
-// The message format comes from AICSemi's Linux driver.
+// It is based on AICSemi's Linux driver and under the same license, the GPL.
+// That then also goes for programs that contain it.
 package aic8800
 
 import (
@@ -42,6 +45,9 @@ type Chip struct {
 	out  usb.Endpoint
 	in   []usb.Endpoint // it answers on one of these
 	buf  []byte
+
+	// Trace, if set, is called with the name of each step of Start.
+	Trace func(step string)
 }
 
 // Open finds the chip among the devices and gets it ready for commands.
@@ -119,7 +125,7 @@ func (c *Chip) command(task, id uint16, param []byte, ack uint16) ([]byte, error
 			return nil, err
 		}
 	}
-	for start := time.Now(); time.Since(start) < time.Second; {
+	for start := time.Now(); time.Since(start) < 4*time.Second; {
 		for i, e := range c.in {
 			n, err := c.link.Receive(e, c.buf, 2*time.Millisecond)
 			if err != nil && err != usb.ErrTimeout {
