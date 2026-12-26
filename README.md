@@ -7,6 +7,13 @@ cores), for the Luckfox Lyra Zero W. For TinyGo 0.45.0.
 caches, and crash messages work on the board and in QEMU's Cortex-A7. There is
 no `machine` support yet, no interrupts, and only one core is used.
 
+`display` draws on an 800x480 Raspberry Pi 7" display at 60 frames per second,
+with two pictures in RGB565. Tested with a Waveshare one that works like it
+(its control chip has ID 0xC3). It starts the panel and the backlight itself,
+but it relies on U-Boot for the clocks of the display controller and the MIPI
+link. For that, the MIPI display in `luckfox-config` has to be an 800x480 one.
+Touch isn't supported yet.
+
 ## How it works
 
 TinyGo has no Cortex-A target, so `tools/mkroot.sh` makes a copy of the
@@ -37,7 +44,8 @@ Nothing is written to flash: power off and on, and the board starts Linux as
 before.
 
 Ctrl-C on the serial port restarts the board while a program of ours sleeps,
-reads input or has ended, so the next `run` needs no power cycle.
+prints, reads input or has ended, so the next `run` needs no power cycle. Other
+keys that you type into `run` go to the program.
 
 ## Run in QEMU
 
@@ -45,6 +53,8 @@ reads input or has ended, so the next `run` needs no power cycle.
     qemu-system-arm -M virt -cpu cortex-a7 -m 128 -nographic -kernel build/selftest-a7virt.elf
 
 `cmd/crash` reads a bad address on purpose, to show the crash message.
+
+`cmd/displaytest` shows a test pattern on the MIPI display (board only).
 
 ## Memory
 

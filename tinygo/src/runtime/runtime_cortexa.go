@@ -34,7 +34,9 @@ func cntpct() uint64
 func ticks() timeUnit { return timeUnit(cntpct()) }
 
 func sleepTicks(d timeUnit) {
-	for end := ticks() + d; ticks() < end; {
+	end := ticks() + d
+	pollInput() // even if the time is already over
+	for ticks() < end {
 		pollInput()
 	}
 }

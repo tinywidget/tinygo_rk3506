@@ -16,6 +16,7 @@ func nanosecondsToTicks(ns int64) timeUnit { return timeUnit(ns * 3 / 125) }
 const uart0 = uintptr(0xFF0A_0000)
 
 func putchar(c byte) {
+	pollInput()
 	lsr := (*uint32)(unsafe.Pointer(uart0 + 0x14))
 	for volatile.LoadUint32(lsr)&(1<<5) == 0 { // transmit buffer empty
 	}
@@ -29,7 +30,7 @@ var (
 )
 
 // pollInput collects received bytes. Ctrl-C restarts the board, so that
-// cmd/run can load the next program. It runs while the program sleeps.
+// cmd/run can load the next program. It runs while the program sleeps or prints.
 func pollInput() {
 	for volatile.LoadUint32((*uint32)(unsafe.Pointer(uart0+0x14)))&1 != 0 {
 		c := byte(volatile.LoadUint32((*uint32)(unsafe.Pointer(uart0))))

@@ -1,6 +1,6 @@
 // Command run loads a program into the RAM of a Luckfox Lyra Zero W over its
-// serial port, starts it, and shows what it prints. It writes nothing to the
-// board's flash.
+// serial port, starts it, shows what it prints, and sends it the keys you type.
+// Ctrl-C ends it; the program runs on. It writes nothing to the board's flash.
 //
 //	go run ./cmd/run build/selftest-rk3506.bin
 //
@@ -33,6 +33,7 @@ const (
 type port struct {
 	fd   int
 	seen []byte // everything received since the last clear
+	quit chan struct{}
 }
 
 func open(name string) (*port, error) {
@@ -48,7 +49,10 @@ func open(name string) (*port, error) {
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.TCSETS, uintptr(unsafe.Pointer(&t))); e != 0 {
 		return nil, e
 	}
-	return &port{fd: fd}, nil
+	// Two programs reading one port would each get part of the data. With
+	// this, opening it a second time fails with "device or resource busy".
+	syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.TIOCEXCL, 0)
+	return &port{fd: fd, quit: make(chan struct{})}, nil
 }
 
 // read returns what has arrived, waiting up to 2 ms.
@@ -167,6 +171,41 @@ func (p *port) load(program []byte) error {
 	return fmt.Errorf("the board stopped receiving: %q", p.seen)
 }
 
+// forwardKeys sends what is typed to the board, key by key, until Ctrl-C. The
+// function it returns puts the terminal back as it was.
+func (p *port) forwardKeys() func() {
+	ioctl := func(req uintptr, t *syscall.Termios) error {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, os.Stdin.Fd(), req, uintptr(unsafe.Pointer(t))); e != 0 {
+			return e
+		}
+		return nil
+	}
+	restore := func() {}
+	var old syscall.Termios
+	if ioctl(syscall.TCGETS, &old) == nil { // a terminal, not a pipe
+		raw := old
+		raw.Lflag &^= syscall.ICANON | syscall.ECHO | syscall.ISIG
+		if ioctl(syscall.TCSETS, &raw) == nil {
+			restore = func() { ioctl(syscall.TCSETS, &old) }
+		}
+	}
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if err != nil {
+				return
+			}
+			if bytes.IndexByte(buf[:n], 3) >= 0 {
+				close(p.quit)
+				return
+			}
+			p.write(buf[:n])
+		}
+	}()
+	return restore
+}
+
 func run() error {
 	name := flag.String("port", "", "serial port (default: the Debugprobe)")
 	secs := flag.Float64("t", 0, "stop showing output after this many seconds (0: never)")
@@ -198,8 +237,14 @@ func run() error {
 	}
 	fmt.Fprintf(os.Stderr, "started, %d bytes\n", len(program))
 	os.Stdout.Write(p.seen)
+	defer p.forwardKeys()()
 	for start := time.Now(); *secs == 0 || time.Since(start).Seconds() < *secs; {
-		os.Stdout.Write(p.read())
+		select {
+		case <-p.quit:
+			return nil
+		default:
+			os.Stdout.Write(p.read())
+		}
 	}
 	return nil
 }

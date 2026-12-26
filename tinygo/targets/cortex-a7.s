@@ -173,3 +173,34 @@ a7_irqoff:
 a7_irqrestore:
     msr cpsr_c, r0
     bx lr
+
+// a7_dcache_clean(start, end) writes cached data back to RAM, so that devices
+// that read RAM by themselves see it.
+.section .text.a7_dcache_clean, "ax"
+.global a7_dcache_clean
+.type a7_dcache_clean, %function
+a7_dcache_clean:
+    bic r0, r0, #63                 // cache lines are 64 bytes
+1:  cmp r0, r1
+    bhs 2f
+    mcr p15, 0, r0, c7, c10, 1      // DCCMVAC
+    add r0, r0, #64
+    b 1b
+2:  dsb
+    bx lr
+
+// a7_dcache_discard(start, end) drops cached data without writing it back, so
+// that the next read comes from RAM. Whole lines go: start and end should be
+// multiples of 64.
+.section .text.a7_dcache_discard, "ax"
+.global a7_dcache_discard
+.type a7_dcache_discard, %function
+a7_dcache_discard:
+    bic r0, r0, #63
+1:  cmp r0, r1
+    bhs 2f
+    mcr p15, 0, r0, c7, c6, 1       // DCIMVAC
+    add r0, r0, #64
+    b 1b
+2:  dsb
+    bx lr
