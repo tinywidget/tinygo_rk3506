@@ -2,7 +2,6 @@ package aic8800
 
 import (
 	"bytes"
-	"encoding/binary"
 	"testing"
 	"time"
 
@@ -52,15 +51,16 @@ func TestID(t *testing.T) {
 	}
 }
 
-func TestFindDamaged(t *testing.T) {
+func TestMessagesDamaged(t *testing.T) {
 	long := []byte{12, 0, 0x11, 0, 1, 4, 0, 0, 0, 0, 200, 0, 0, 0, 0, 0}
 	cut := []byte{40, 0, 0x11, 0, 1, 4}
+	none := func(id uint16, param []byte) { t.Error("message", id, param) }
 	for _, b := range [][]byte{long, cut} {
-		if _, err := find(b, binary.LittleEndian.Uint16([]byte{1, 4})); err == nil {
+		if err := messages(b, none); err == nil {
 			t.Errorf("% x: no error", b)
 		}
 	}
-	if a, err := find([]byte{1, 2}, 5); a != nil || err != nil {
-		t.Error(a, err)
+	if err := messages([]byte{1, 2}, none); err != nil {
+		t.Error(err)
 	}
 }

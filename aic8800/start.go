@@ -21,7 +21,10 @@ const (
 	memWriteMask = taskDebug<<10 + 17
 
 	macReset      = 0
+	macStart      = 2
 	macVersion    = 4
+	macAddStation = 6
+	macCoexist    = 101
 	macRFConfig   = 103
 	macRFCalib    = 105
 	macGetAddress = 115
@@ -67,8 +70,8 @@ var (
 	errCalib    = errors.New("the calibration program left no result")
 )
 
-// Start loads the firmware, starts it and calibrates the radio. The chip has
-// to be fresh from Open.
+// Start loads the firmware, starts it, calibrates the radio and gets the
+// chip ready for Scan. The chip has to be fresh from Open.
 func (c *Chip) Start(fw Firmware) (Info, error) {
 	var info Info
 	for _, s := range []struct {
@@ -115,10 +118,13 @@ func (c *Chip) Start(fw Firmware) (Info, error) {
 			}
 			if err == nil {
 				info.Version = binary.LittleEndian.Uint32(a)
+				c.phy = binary.LittleEndian.Uint32(a[12:])
 				info.Features = binary.LittleEndian.Uint32(a[20:])
 			}
 			return err
 		}},
+		{"setting what the network can do", c.configure},
+		{"starting the network", func() error { return c.startNetwork(info.Address) }},
 	} {
 		if c.Trace != nil {
 			c.Trace(s.name)

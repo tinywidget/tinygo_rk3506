@@ -16,6 +16,7 @@ type memoryChip struct {
 	answer  []byte
 	started []uint32 // programs, in order
 	mac     []uint16 // other messages, in order
+	refuse  byte     // the status for adding a station
 	broken  uint32   // an address that doesn't keep what is written
 }
 
@@ -61,6 +62,11 @@ func (m *memoryChip) Send(_ usb.Endpoint, b []byte, _ time.Duration) error {
 			out = []byte{2, 0, 0, 1, 2, 3}
 		case macVersion:
 			out = words(0x0604_0301, 0, 0, 0, 0, 0xB011_FA5F, 0)
+		case macAddStation:
+			if string(p) != "\x00\x00\x02\x00\x00\x01\x02\x03\x00\x00" {
+				m.t.Errorf("station % x", p)
+			}
+			out = []byte{m.refuse, 3}
 		}
 	}
 	m.answer = le.AppendUint16(nil, uint16(12+len(out)))
@@ -132,10 +138,14 @@ func TestStart(t *testing.T) {
 			t.Errorf("%#x is %#x, want %#x", a, m.mem[a], want)
 		}
 	}
+	if c.station != 3 {
+		t.Error("station", c.station)
+	}
 	if len(m.started) != 4 || m.started[0] != 0x0013_0009 || m.started[2] != addrFirmware || m.started[3] != 5 {
 		t.Errorf("started %#x", m.started)
 	}
-	want := []uint16{123, 128, 119, 103, 103, 103, 103, 105, 115, 0, 4}
+	want := []uint16{123, 128, 119, 103, 103, 103, 103, 105, 115, 0, 4,
+		meConfigure, meChannels, 2, 101, 6}
 	if len(m.mac) != len(want) {
 		t.Fatal(m.mac)
 	}
@@ -156,6 +166,11 @@ func TestStartFails(t *testing.T) {
 	m.mem[0x20] = 2 // another ROM: nothing may be written
 	m.mem[0x4050_0010] = 1234
 	if _, err := c.Start(testFirmware()); !errors.Is(err, errVersion) || m.mem[0x4050_0010] != 1234 {
+		t.Error(err)
+	}
+	m, c = newMemoryChip(t)
+	m.refuse = 1
+	if _, err := c.Start(testFirmware()); !errors.Is(err, errRefused) {
 		t.Error(err)
 	}
 	_, c = newMemoryChip(t)

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 // Package aic8800 talks to the AIC8800DC, the Wi-Fi and Bluetooth chip of the
-// Luckfox Lyra Zero W. So far it loads the firmware and calibrates the radio.
+// Luckfox Lyra Zero W. It loads the firmware, starts the radio and finds
+// networks. It can't connect to one yet.
 //
 // It is based on AICSemi's Linux driver and under the same license, the GPL.
 // That then also goes for programs that contain it.
@@ -45,6 +46,10 @@ type Chip struct {
 	out  usb.Endpoint
 	in   []usb.Endpoint // it answers on one of these
 	buf  []byte
+
+	phy     uint32                        // the version of the radio's digital part
+	station uint8                         // the number of our network interface
+	event   func(id uint16, param []byte) // gets the messages that aren't an awaited answer
 
 	// Trace, if set, is called with the name of each step of Start.
 	Trace func(step string)
@@ -125,24 +130,46 @@ func (c *Chip) command(task, id uint16, param []byte, ack uint16) ([]byte, error
 			return nil, err
 		}
 	}
+	var answer []byte
 	for start := time.Now(); time.Since(start) < 4*time.Second; {
-		for i, e := range c.in {
-			n, err := c.link.Receive(e, c.buf, 2*time.Millisecond)
-			if err != nil && err != usb.ErrTimeout {
-				return nil, err
+		err := c.receive(func(id uint16, param []byte) {
+			if id == ack && answer == nil {
+				answer = param
+			} else if c.event != nil {
+				c.event(id, param)
 			}
-			if answer, err := find(c.buf[:n], ack); answer != nil || err != nil {
-				c.in[0], c.in[i] = c.in[i], c.in[0] // ask there first next time
-				return answer, err
-			}
+		})
+		if answer != nil || err != nil {
+			return answer, err
 		}
 	}
 	return nil, errAnswer
 }
 
-// find looks for a message in what the chip sent, which can hold several
-// records. It returns nil if the message isn't there.
-func find(b []byte, id uint16) ([]byte, error) {
+// receive calls handle for each message in the next transfer from the chip, if
+// one comes soon. The parameters are valid until the next receive.
+func (c *Chip) receive(handle func(id uint16, param []byte)) error {
+	for i, e := range c.in {
+		n, err := c.link.Receive(e, c.buf, 2*time.Millisecond)
+		if err == usb.ErrTimeout && n > 0 { // the time ended in the middle
+			var more int
+			more, err = c.link.Receive(e, c.buf[n:], 100*time.Millisecond)
+			n += more
+		}
+		if err != nil && err != usb.ErrTimeout {
+			return err
+		}
+		if n > 0 {
+			c.in[0], c.in[i] = c.in[i], c.in[0] // ask there first next time
+			return messages(c.buf[:n], handle)
+		}
+	}
+	return nil
+}
+
+// messages calls handle for each message in a transfer, which can hold several
+// records.
+func messages(b []byte, handle func(id uint16, param []byte)) error {
 	le := binary.LittleEndian
 	for len(b) >= 4 {
 		size, kind := int(le.Uint16(b)), b[2]
@@ -153,18 +180,18 @@ func find(b []byte, id uint16) ([]byte, error) {
 			break // network data, which nobody has asked for yet
 		}
 		if 4+size > len(b) {
-			return nil, errFormat
+			return errFormat
 		}
 		r := b[4 : 4+size]
-		if kind&0x7F == typeCommand && len(r) >= 12 && le.Uint16(r) == id {
+		if kind&0x7F == typeCommand && len(r) >= 12 {
 			// Number, receiver, sender, length, a fixed pattern; then the parameters.
 			n := int(le.Uint16(r[6:]))
 			if 12+n > len(r) {
-				return nil, errFormat
+				return errFormat
 			}
-			return r[12 : 12+n : 12+n], nil
+			handle(le.Uint16(r), r[12:12+n:12+n])
 		}
 		b = b[min(4+(size+3)&^3, len(b)):]
 	}
-	return nil, nil
+	return nil
 }
