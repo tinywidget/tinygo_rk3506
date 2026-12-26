@@ -19,23 +19,8 @@ an upright 480x800 picture onto the display when that stands on its side.
 
 `usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
 AIC8800DC) are on. It polls, and does control and bulk transfers with
-high-speed devices. `aic8800` loads the Wi-Fi chip's firmware, starts it,
-calibrates the radio and lists the networks around, in 1.2 seconds in all.
-`Connect` logs in to a network with WPA2 or without a password, and `Send` and
-`Receive` pass Ethernet frames. There is no WPA3, and only 802.11n on 20 MHz.
-`UseAntenna` chooses between the board's own antenna and the one on its
-connector.
-
-`wifinet` puts the internet on top, with
-[lneto](https://github.com/soypat/lneto): `Join` connects and gets an address by
-DHCP, and from then on Go's `net` and `net/http` work, with TCP, UDP and DNS on
-IPv4. There is no TLS, so no https. When the connection is lost, `Status` says
-so, open TCP connections fail, and the program has to call `Join` again.
-
-The firmware isn't in this repository, because its license terms aren't clear:
-`tools/firmware.sh` downloads it. `aic8800` is based on AICSemi's Linux driver,
-so it and programs that contain it are under the GPL, version 2 (see
-`aic8800/LICENSE`).
+high-speed devices. The driver for the chip has its own repository,
+[tiny_aic8800](../tiny_aic8800). With it, Go's `net` works over Wi-Fi.
 
 ## How it works
 
@@ -89,13 +74,7 @@ and takes about 50 seconds to load:
 `cmd/memtest` checks and measures the routines in `memory-a7.s`.
 
 On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
-`cmd/touchtest` draws where you touch, `cmd/usbtest` lists the USB devices,
-`cmd/wifitest` reads the Wi-Fi chip's ID, `cmd/wifistart` starts the chip several
-times, and `cmd/wifiscan` lists the networks that each antenna hears.
-`cmd/wificonnect` connects to the network in `cmd/wificonnect/network.txt`, which
-git ignores (lines `name=` and `password=`), and fetches pages from the
-internet. The password is then also in the program in `build`. The last three need
-`tools/firmware.sh` first.
+`cmd/touchtest` draws where you touch, and `cmd/usbtest` lists the USB devices.
 
 The target's name for the compiler ends in `linux-gnueabihf`, though there is
 no Linux. With another name, TinyGo builds the C library to take floats in
