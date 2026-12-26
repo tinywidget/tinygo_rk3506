@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"runtime"
 	"time"
 )
@@ -54,5 +55,23 @@ func main() {
 		}
 	}
 	println("memory errors:", bad, "in ms:", time.Since(t).Milliseconds())
+	println("wrong maths functions:", wrongMaths())
 	println("done")
+}
+
+// wrongMaths compares functions of the C library, which the linker takes for
+// some of Go's, with known results. They go wrong together if it was built for
+// passing floats in other registers than Go does.
+func wrongMaths() (wrong int) {
+	x := 1.75
+	for _, t := range [...][2]float64{
+		{math.Exp(x), 5.754602676005731}, {math.Log(x), 0.5596157879354227}, {math.Pow(x, 1.5), 2.315032397181517},
+		{math.Sin(x), 0.9839859468739369}, {math.Cos(x), -0.17824605564949209}, {math.Floor(x), 1}, {math.Ceil(x), 2},
+		{math.Sqrt(x), 1.3228756555322954}, {math.Mod(x, 0.4), 0.15}, {float64(float32(x)), 1.75},
+	} {
+		if math.Abs(t[0]-t[1]) > 1e-12 {
+			wrong++
+		}
+	}
+	return wrong
 }

@@ -1,5 +1,5 @@
 {
-  "llvm-target": "armv7a-unknown-unknown-eabihf",
+  "llvm-target": "armv7a-unknown-linux-gnueabihf",
   "cpu": "cortex-a7",
   "features": "+armv7-a,+neon,+vfp4,+strict-align,-thumb-mode",
   "build-tags": [
@@ -30,6 +30,7 @@
   "linkerscript": "targets/a7virt.ld",
   "extra-files": [
     "targets/cortex-a7.s",
+    "targets/memory-a7.s",
     "src/runtime/asm_arm.S",
     "src/internal/task/task_stack_cortexa.S",
     "targets/a7virt.s"

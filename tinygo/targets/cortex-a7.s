@@ -13,6 +13,7 @@ _start:
     mrc p15, 0, r0, c1, c0, 0       // SCTLR
     bic r0, r0, #(1 << 13)          // vectors from VBAR, not 0xFFFF0000
     bic r0, r0, #(1 << 30)          // take exceptions in ARM mode, not Thumb
+    bic r0, r0, #(1 << 1)           // allow unaligned access, as the C library expects
     bic r0, r0, #(1 << 2)           // data cache off
     bic r0, r0, #1                  // MMU off
     mcr p15, 0, r0, c1, c0, 0

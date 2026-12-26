@@ -2,7 +2,7 @@
 // serial port, starts it, shows what it prints, and sends it the keys you type.
 // Ctrl-C ends it; the program runs on. It writes nothing to the board's flash.
 //
-//	go run ./cmd/run build/selftest-rk3506.bin
+//	go run ./cmd/run build/selftest-rk3506.elf
 //
 // It needs the prompt of the board's own U-Boot. If a program of ours is
 // running, it restarts the board by itself; otherwise power the board off and
@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"debug/elf"
 	_ "embed"
 	"encoding/binary"
 	"flag"
@@ -206,15 +207,48 @@ func (p *port) forwardKeys() func() {
 	return restore
 }
 
+// image returns what goes into the board's memory from programAddr on: the
+// loaded parts of an ELF file, or a .bin file as it is.
+func image(name string) ([]byte, error) {
+	f, err := elf.Open(name)
+	if err != nil {
+		if _, ok := err.(*elf.FormatError); ok {
+			return os.ReadFile(name)
+		}
+		return nil, err
+	}
+	defer f.Close()
+	if f.Machine != elf.EM_ARM || f.Entry != programAddr {
+		return nil, fmt.Errorf("%s isn't a program for this board", name)
+	}
+	var b []byte
+	for _, p := range f.Progs {
+		if p.Type != elf.PT_LOAD || p.Filesz == 0 {
+			continue
+		}
+		at := p.Paddr - programAddr
+		if p.Paddr < programAddr || at+p.Filesz > loaderAddr-programAddr {
+			return nil, fmt.Errorf("%s doesn't fit below the loader", name)
+		}
+		if end := int(at + p.Filesz); end > len(b) {
+			b = append(b, make([]byte, end-len(b))...)
+		}
+		if _, err := p.ReadAt(b[at:at+p.Filesz], 0); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
 func run() error {
 	name := flag.String("port", "", "serial port (default: the Debugprobe)")
 	secs := flag.Float64("t", 0, "stop showing output after this many seconds (0: never)")
 	wait := flag.Duration("wait", time.Minute, "how long to wait for U-Boot")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		return fmt.Errorf("usage: run [-port /dev/ttyACM0] [-t seconds] program.bin")
+		return fmt.Errorf("usage: run [-port /dev/ttyACM0] [-t seconds] program.elf")
 	}
-	program, err := os.ReadFile(flag.Arg(0))
+	program, err := image(flag.Arg(0))
 	if err != nil {
 		return err
 	}

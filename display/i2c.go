@@ -51,8 +51,7 @@ func i2cWait(event uint32) error {
 	return errI2C
 }
 
-// i2cDo sends a start, does the transfer that begin sets off, and sends a stop.
-func i2cDo(mode uint32, begin func(), done uint32) error {
+func i2cStart(mode uint32) error {
 	tuning := load(i2cCon) &^ 0xFF
 	store(i2cIEN, 0)
 	store(i2cIPD, 0x7F)
@@ -60,14 +59,30 @@ func i2cDo(mode uint32, begin func(), done uint32) error {
 	err := i2cWait(ipdStart)
 	if err == nil {
 		store(i2cCon, tuning|conEnable|mode)
+	}
+	return err
+}
+
+func i2cStop() error {
+	tuning := load(i2cCon) &^ 0xFF
+	store(i2cIPD, 0x7F)
+	store(i2cCon, tuning|conEnable|conStop)
+	err := i2cWait(ipdStop)
+	store(i2cCon, tuning)
+	return err
+}
+
+// i2cDo sends a start, does the transfer that begin sets off, and sends a stop.
+func i2cDo(mode uint32, begin func(), done uint32) error {
+	finishTouch()
+	err := i2cStart(mode)
+	if err == nil {
 		begin()
 		err = i2cWait(done)
 	}
-	store(i2cCon, tuning|conEnable|conStop)
-	if stop := i2cWait(ipdStop); err == nil {
+	if stop := i2cStop(); err == nil {
 		err = stop
 	}
-	store(i2cCon, tuning)
 	return err
 }
 

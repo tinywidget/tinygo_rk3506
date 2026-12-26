@@ -89,6 +89,13 @@ func (d *Display) Frame() []uint16 { return d.bufs[d.back] }
 // Show puts Frame on the screen and waits until the screen has changed over,
 // so a loop around it runs at the screen's rate without tearing.
 func (d *Display) Show() error {
+	d.Flip()
+	return d.Wait()
+}
+
+// Flip is Show without waiting. Call Wait before drawing in the next Frame:
+// until then the screen still shows it.
+func (d *Display) Flip() {
 	b := d.bufs[d.back]
 	first := uintptr(unsafe.Pointer(&b[0]))
 	dcacheClean(first, first+uintptr(len(b))*2)
@@ -101,7 +108,13 @@ func (d *Display) Show() error {
 	store(win1Mst, uint32(first))
 	store(cfgDone, load(cfgDone)|1)
 	d.back ^= 1
-	for t := time.Now(); load(cfgDone)&1 != 0; {
+}
+
+// Wait returns when the picture of the last Flip is on the screen. Meanwhile
+// other goroutines run, and Ctrl-C on the serial port works.
+func (d *Display) Wait() error {
+	for t := time.Now(); load(cfgDone)&1 != 0; time.Sleep(20 * time.Microsecond) {
+		d.pollTouch()
 		if time.Since(t) > 100*time.Millisecond {
 			return errors.New("display: the screen isn't running")
 		}

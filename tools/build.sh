@@ -1,11 +1,14 @@
 #!/bin/sh
-# usage: tools/build.sh <a7virt|rk3506> <package> ; writes build/<package>-<target>.elf (and .bin)
+# usage: tools/build.sh <a7virt|rk3506> <folder of the package> [tinygo flags]
+# Writes build/<folder>-<target>.elf. The package can be in another
+# module. Optimizes for speed; -opt=z after the folder makes it small.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 root="$here/build/tinygoroot"
 [ -d "$root" ] || "$here/tools/mkroot.sh" >/dev/null
-out="$here/build/$(basename "$2")-$1"
-cd "$here"
-TINYGOROOT="$root" tinygo build -target="$root/targets/$1.json" -o "$out.elf" "$2"
-if [ "$1" = rk3506 ]; then TINYGOROOT="$root" tinygo build -target="$root/targets/$1.json" -o "$out.bin" "$2"; fi
-ls -l "$out".*
+target=$1
+cd "$2"
+shift 2
+out="$here/build/$(basename "$PWD")-$target"
+TINYGOROOT="$root" tinygo build -target="$root/targets/$target.json" -opt=2 -o "$out.elf" "$@" .
+ls -l "$out.elf"

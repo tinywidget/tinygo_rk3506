@@ -12,7 +12,8 @@ with two pictures in RGB565. Tested with a Waveshare one that works like it
 (its control chip has ID 0xC3). It starts the panel and the backlight itself,
 but it relies on U-Boot for the clocks of the display controller and the MIPI
 link. For that, the MIPI display in `luckfox-config` has to be an 800x480 one.
-Touch isn't supported yet.
+It also reads the first finger from the display's touch chip, and `Turn` copies
+an upright 480x800 picture onto the display when that stands on its side.
 
 ## How it works
 
@@ -26,6 +27,8 @@ in `tinygo/`. The installed TinyGo isn't changed.
 - `tinygo/src/internal/task/task_stack_cortexa.*`: the goroutine switch.
   TinyGo's own one for ARM doesn't save d8-d15, so goroutines damage each
   other's floating-point values
+- `tinygo/targets/memory-a7.s`: memcpy, memmove, memset and turning a picture,
+  with NEON. TinyGo's own ones for this target go byte by byte
 - `cmd/run`: loads a program into the board's RAM over serial
 
 ## Run on the board
@@ -35,7 +38,7 @@ XIAO RP2350 with Raspberry Pi's `debugprobe_on_pico2.uf2` (v2.3.1):
 D9 to the Lyra's RX, D3 to its TX, GND to GND.
 
     tools/build.sh rk3506 ./cmd/selftest
-    go run ./cmd/run build/selftest-rk3506.bin
+    go run ./cmd/run build/selftest-rk3506.elf
 
 Then power the board off and on, without holding BOOT. `run` stops the boot
 at the prompt of the board's own U-Boot, types in a small receiver
@@ -47,6 +50,13 @@ Ctrl-C on the serial port restarts the board while a program of ours sleeps,
 prints, reads input or has ended, so the next `run` needs no power cycle. Other
 keys that you type into `run` go to the program.
 
+`tools/build.sh` also builds packages of other modules. The weather app
+[tinyweather](../tinyweather), made with TinyWidget, is 7.7 MB, mostly pictures,
+and takes about 50 seconds to load:
+
+    tools/build.sh rk3506 ../tinyweather
+    go run ./cmd/run build/tinyweather-rk3506.elf
+
 ## Run in QEMU
 
     tools/build.sh a7virt ./cmd/selftest
@@ -54,7 +64,15 @@ keys that you type into `run` go to the program.
 
 `cmd/crash` reads a bad address on purpose, to show the crash message.
 
-`cmd/displaytest` shows a test pattern on the MIPI display (board only).
+`cmd/memtest` checks and measures the routines in `memory-a7.s`.
+
+On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
+and `cmd/touchtest` draws where you touch.
+
+The target's name for the compiler ends in `linux-gnueabihf`, though there is
+no Linux. With another name, TinyGo builds the C library to take floats in
+other registers than Go passes them in, and then `math.Exp`, `math.Floor` and
+others return wrong results. `cmd/selftest` checks that.
 
 ## Memory
 
