@@ -17,7 +17,8 @@ an upright 480x800 picture onto the display when that stands on its side.
 
 `usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
 AIC8800DC) are on. It polls, and does control and bulk transfers with
-high-speed devices. There is no Wi-Fi driver yet.
+high-speed devices. `aic8800` can read the Wi-Fi chip's ID and memory, but
+there is no Wi-Fi yet.
 
 ## How it works
 
@@ -71,7 +72,8 @@ and takes about 50 seconds to load:
 `cmd/memtest` checks and measures the routines in `memory-a7.s`.
 
 On the board only, `cmd/displaytest` shows a test pattern on the MIPI display,
-`cmd/touchtest` draws where you touch, and `cmd/usbtest` lists the USB devices.
+`cmd/touchtest` draws where you touch, `cmd/usbtest` lists the USB devices, and
+`cmd/wifitest` reads the Wi-Fi chip's ID.
 
 The target's name for the compiler ends in `linux-gnueabihf`, though there is
 no Linux. With another name, TinyGo builds the C library to take floats in

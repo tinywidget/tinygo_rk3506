@@ -17,6 +17,8 @@ var (
 	ErrBus     = errors.New("usb: transmission error")
 	ErrSplit   = errors.New("usb: slower devices behind a hub aren't supported")
 	errShort   = errors.New("usb: the answer is too short")
+
+	errEndpoint = errors.New("usb: wrong endpoint or buffer size")
 )
 
 type Speed uint8
@@ -100,30 +102,41 @@ type Device struct {
 	Err          error // why the rest isn't filled in, or a hub's devices are missing
 
 	host *Host
-	ep0  int // largest packet of endpoint 0
+	ep0  int           // largest packet of endpoint 0
+	pids [2][16]uint32 // next packet ID by endpoint, for sending and receiving
 }
 
 // Devices resets the bus and returns what is connected, hubs included. A hub
 // comes before what is connected to it. Devices from an earlier call stop
 // working.
 func (h *Host) Devices() ([]*Device, error) {
-	speed, ok, err := h.bus.resetPort()
-	if err != nil || !ok {
-		return nil, err
-	}
 	h.next = 0
-	return h.add(nil, "1", speed), nil
+	return h.add(nil, "1", h.bus.resetPort)
 }
 
-// add sets up the device that has just been reset, and what is behind it.
-func (h *Host) add(list []*Device, port string, speed Speed) []*Device {
-	d := &Device{Port: port, Speed: speed, host: h, ep0: 64}
-	list = append(list, d)
-	if d.Err = d.identify(); d.Err != nil || d.Class != 9 {
-		return list
+// add resets a port and sets up the device there, if any, and what is behind
+// it. An error means that the port doesn't work.
+func (h *Host) add(list []*Device, port string, reset func() (Speed, bool, error)) ([]*Device, error) {
+	speed, ok, err := reset()
+	if err != nil || !ok {
+		return list, err
 	}
-	list, d.Err = h.addHub(list, d)
-	return list
+	d := &Device{Port: port, Speed: speed, host: h, ep0: 64}
+	d.Err = d.identify()
+	// If the AIC8800DC was in use before the reset, it still takes its new
+	// address, but then leaves the bus and comes back. Wait for that.
+	for start := time.Now(); d.Err != nil && d.Err != ErrSplit && time.Since(start) < 2*time.Second; {
+		time.Sleep(100 * time.Millisecond) // also lets the plug settle
+		if speed, ok, err = reset(); err == nil && ok {
+			d = &Device{Port: port, Speed: speed, host: h, ep0: 64}
+			d.Err = d.identify()
+		}
+	}
+	list = append(list, d)
+	if d.Err == nil && d.Class == 9 {
+		list, d.Err = h.addHub(list, d)
+	}
+	return list, nil
 }
 
 func (d *Device) identify() error {
@@ -266,4 +279,39 @@ func (d *Device) text(number uint8) string {
 }
 
 // Configure turns the device's interfaces on. Devices leaves them off.
-func (d *Device) Configure() error { return d.request(0x00, 9, uint16(d.ConfigValue), 0) }
+func (d *Device) Configure() error {
+	d.pids = [2][16]uint32{} // pidData0, as in the device
+	return d.request(0x00, 9, uint16(d.ConfigValue), 0)
+}
+
+// Send writes data to a bulk endpoint. It doesn't mark the end: a device that
+// expects a packet that isn't full after the last one needs a Send of nothing
+// if the length is a multiple of the packet size.
+func (d *Device) Send(e Endpoint, data []byte, timeout time.Duration) error {
+	if e.Address&0x80 != 0 {
+		return errEndpoint
+	}
+	_, err := d.bulk(e, data, timeout)
+	return err
+}
+
+// Receive reads from a bulk endpoint until data is full or a packet that isn't
+// full ends it. With ErrTimeout, what had arrived is in data and counted.
+func (d *Device) Receive(e Endpoint, data []byte, timeout time.Duration) (int, error) {
+	if e.Address&0x80 == 0 || e.MaxPacket == 0 || len(data) == 0 || len(data)%e.MaxPacket != 0 {
+		return 0, errEndpoint // half a packet can't be read
+	}
+	return d.bulk(e, data, timeout)
+}
+
+func (d *Device) bulk(e Endpoint, data []byte, timeout time.Duration) (int, error) {
+	if e.Type != Bulk || e.MaxPacket == 0 {
+		return 0, errEndpoint
+	}
+	pid := &d.pids[e.Address>>7][e.Address&15]
+	p := pipe{addr: d.Address, ep: e.Address & 15, in: e.Address&0x80 != 0, kind: Bulk,
+		maxPacket: e.MaxPacket, speed: d.Speed, pid: *pid}
+	n, err := d.host.bus.transfer(&p, data, timeout)
+	*pid = p.pid
+	return n, err
+}

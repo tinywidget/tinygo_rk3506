@@ -1,0 +1,164 @@
+// Package aic8800 talks to the AIC8800DC, the Wi-Fi and Bluetooth chip of the
+// Luckfox Lyra Zero W. So far it only reads the chip's memory.
+//
+// The message format comes from AICSemi's Linux driver.
+package aic8800
+
+import (
+	"encoding/binary"
+	"errors"
+	"time"
+
+	"tinygo_rk3506/usb"
+)
+
+const (
+	vendor  = 0xA69C
+	product = 0x88DC
+
+	typeCommand = 0x11 // a command, or the answer to one
+	typeConfig  = 0x10 // set in all types that aren't network data
+	driverTask  = 100  // our number as the sender of messages
+
+	taskDebug  = 1
+	memRead    = taskDebug<<10 + 0
+	memReadAck = taskDebug<<10 + 1
+)
+
+var (
+	ErrNotFound = errors.New("aic8800: no AIC8800DC on the USB bus")
+	errAnswer   = errors.New("aic8800: no answer from the chip")
+	errFormat   = errors.New("aic8800: damaged answer")
+)
+
+// link is the part of usb.Device that Chip needs.
+type link interface {
+	Send(e usb.Endpoint, data []byte, timeout time.Duration) error
+	Receive(e usb.Endpoint, data []byte, timeout time.Duration) (int, error)
+}
+
+type Chip struct {
+	link link
+	out  usb.Endpoint
+	in   []usb.Endpoint // it answers on one of these
+	buf  []byte
+}
+
+// Open finds the chip among the devices and gets it ready for commands.
+func Open(devices []*usb.Device) (*Chip, error) {
+	for _, d := range devices {
+		if d.Vendor != vendor || d.Product != product {
+			continue
+		}
+		if d.Err != nil {
+			return nil, d.Err
+		}
+		c := &Chip{link: d, buf: make([]byte, 4096)}
+		for _, i := range d.Interfaces {
+			if i.Class != 0xFF { // the others are Bluetooth
+				continue
+			}
+			for _, e := range i.Endpoints {
+				switch {
+				case e.Type != usb.Bulk || e.MaxPacket != 512:
+				case e.Address&0x80 != 0:
+					c.in = append(c.in, e)
+				default:
+					c.out = e // the last one, which is for commands
+				}
+			}
+		}
+		if c.out.Address == 0 || len(c.in) == 0 {
+			return nil, errors.New("aic8800: the chip has no Wi-Fi interface")
+		}
+		return c, d.Configure()
+	}
+	return nil, ErrNotFound
+}
+
+// ReadMemory reads a 32-bit word of the chip's memory or registers.
+func (c *Chip) ReadMemory(addr uint32) (uint32, error) {
+	answer, err := c.command(taskDebug, memRead, binary.LittleEndian.AppendUint32(nil, addr), memReadAck)
+	if err != nil {
+		return 0, err
+	}
+	if len(answer) < 8 || binary.LittleEndian.Uint32(answer) != addr {
+		return 0, errFormat
+	}
+	return binary.LittleEndian.Uint32(answer[4:]), nil
+}
+
+// ID returns the chip's revision and that of the program in its ROM. They
+// decide which firmware it needs.
+func (c *Chip) ID() (chip, rom uint8, err error) {
+	v, err := c.ReadMemory(0x4050_0000)
+	if err != nil {
+		return 0, 0, err
+	}
+	r, err := c.ReadMemory(0x0000_0020)
+	return uint8(v >> 16), uint8(r), err
+}
+
+// command sends a message and returns the parameters of the answer whose
+// number is ack. They are valid until the next command.
+func (c *Chip) command(task, id uint16, param []byte, ack uint16) ([]byte, error) {
+	le := binary.LittleEndian
+	m := make([]byte, 0, 16+len(param)+1)
+	m = le.AppendUint16(m, uint16(12+len(param))) // counts from the message on, plus 4
+	m = append(m, typeCommand, 0, 0, 0, 0, 0)
+	m = le.AppendUint16(m, id)
+	m = le.AppendUint16(m, task)
+	m = le.AppendUint16(m, driverTask)
+	m = le.AppendUint16(m, uint16(len(param)))
+	m = append(m, param...)
+	if err := c.link.Send(c.out, m, time.Second); err != nil {
+		return nil, err
+	}
+	if len(m)%c.out.MaxPacket == 0 {
+		if err := c.link.Send(c.out, nil, time.Second); err != nil {
+			return nil, err
+		}
+	}
+	for start := time.Now(); time.Since(start) < time.Second; {
+		for i, e := range c.in {
+			n, err := c.link.Receive(e, c.buf, 2*time.Millisecond)
+			if err != nil && err != usb.ErrTimeout {
+				return nil, err
+			}
+			if answer, err := find(c.buf[:n], ack); answer != nil || err != nil {
+				c.in[0], c.in[i] = c.in[i], c.in[0] // ask there first next time
+				return answer, err
+			}
+		}
+	}
+	return nil, errAnswer
+}
+
+// find looks for a message in what the chip sent, which can hold several
+// records. It returns nil if the message isn't there.
+func find(b []byte, id uint16) ([]byte, error) {
+	le := binary.LittleEndian
+	for len(b) >= 4 {
+		size, kind := int(le.Uint16(b)), b[2]
+		if size == 0 {
+			break
+		}
+		if kind&typeConfig == 0 {
+			break // network data, which nobody has asked for yet
+		}
+		if 4+size > len(b) {
+			return nil, errFormat
+		}
+		r := b[4 : 4+size]
+		if kind&0x7F == typeCommand && len(r) >= 12 && le.Uint16(r) == id {
+			// Number, receiver, sender, length, a fixed pattern; then the parameters.
+			n := int(le.Uint16(r[6:]))
+			if 12+n > len(r) {
+				return nil, errFormat
+			}
+			return r[12 : 12+n : 12+n], nil
+		}
+		b = b[min(4+(size+3)&^3, len(b)):]
+	}
+	return nil, nil
+}

@@ -1,6 +1,7 @@
 package usb
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -13,6 +14,8 @@ type fakeBus struct {
 	reset   int // the hub port that was reset last
 	hubAddr uint8
 	devAddr uint8
+	away    int // after its first address, the device is gone for so many looks
+	left    bool
 }
 
 var (
@@ -31,6 +34,10 @@ func (f *fakeBus) transfer(p *pipe, data []byte, _ time.Duration) (int, error) {
 		return 0, ErrSplit
 	}
 	if p.pid == pidSetup {
+		if f.away > 0 && p.addr != 0 && p.addr == f.devAddr {
+			f.left = true
+			return 0, ErrBus
+		}
 		copy(f.setup[:], data)
 		return 8, nil
 	}
@@ -68,6 +75,10 @@ func (f *fakeBus) transfer(p *pipe, data []byte, _ time.Duration) (int, error) {
 		answer = []byte{9, 0x29, 4, 0, 0, 1, 0, 0, 0xFF}
 	case s[0] == 0xA3 && s[1] == 0:
 		answer = []byte{0, 1, 0, 0}
+		if f.left && s[4] == 1 && f.away > 0 {
+			f.away--
+			break
+		}
 		if s[4] == 1 || s[4] == 3 {
 			answer = []byte{3, 1, 1, 0}
 			if s[4] == 1 {
@@ -85,6 +96,7 @@ func (f *fakeBus) transfer(p *pipe, data []byte, _ time.Duration) (int, error) {
 }
 
 func TestDevices(t *testing.T) {
+	t.Parallel()
 	h := &Host{bus: &fakeBus{t: t}}
 	for range 2 { // a second time has to work as well
 		h.bus = &fakeBus{t: t}
@@ -107,6 +119,23 @@ func TestDevices(t *testing.T) {
 		if slow.Port != "1.3" || slow.Speed != Full || slow.Err != ErrSplit {
 			t.Errorf("slow: %+v", slow)
 		}
+	}
+}
+
+func TestDeviceLeaves(t *testing.T) {
+	t.Parallel()
+	for away, want := range map[int]error{1: nil, 5: nil, 1000: ErrBus} {
+		t.Run(strconv.Itoa(away), func(t *testing.T) {
+			t.Parallel() // they mostly wait
+			h := &Host{bus: &fakeBus{t: t, away: away}}
+			list, err := h.Devices()
+			if err != nil || len(list) != 3 {
+				t.Fatal(len(list), err)
+			}
+			if radio := list[1]; radio.Err != want || want == nil && radio.Product != 0x88DC {
+				t.Errorf("%+v", radio)
+			}
+		})
 	}
 }
 

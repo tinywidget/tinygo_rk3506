@@ -41,12 +41,12 @@ func (h *Host) addHub(list []*Device, hub *Device) ([]*Device, error) {
 	// take 100 ms more to show up, and then need 100 ms of rest.
 	time.Sleep(time.Duration(b[5])*2*time.Millisecond + 200*time.Millisecond)
 	for p := uint16(1); p <= ports; p++ {
-		speed, ok, err := hub.resetHubPort(p)
+		port := hub.Port + "." + strconv.Itoa(int(p))
+		var err error
+		list, err = h.add(list, port, func() (Speed, bool, error) { return hub.resetHubPort(p) })
 		if err != nil {
 			// Something is there but doesn't start. Go on with the others.
-			list = append(list, &Device{Port: hub.Port + "." + strconv.Itoa(int(p)), Err: err, host: h})
-		} else if ok {
-			list = h.add(list, hub.Port+"."+strconv.Itoa(int(p)), speed)
+			list = append(list, &Device{Port: port, Err: err, host: h})
 		}
 	}
 	return list, nil
