@@ -22,6 +22,12 @@ AIC8800DC) are on. It polls, and does control and bulk transfers with
 high-speed devices. The driver for the chip has its own repository,
 [tiny_aic8800](https://github.com/tinywidget/tiny_aic8800). With it, Go's `net` works over Wi-Fi.
 
+`camera` receives pictures from a USB webcam that sends JPEG ("UVC, MJPEG"), and
+`camera/jpeg` decodes them without using new memory for each. The USB controller
+fills a ring of 32 ms by itself, so a program has to call `Poll` or `Next` at least
+every 30 ms. Nothing else on the USB port works meanwhile, Wi-Fi included. Tried with
+an EMEET SmartCam C960: `cmd/camtest` counts its pictures.
+
 `flash` reads, erases and writes the board's own flash, a Winbond W25N02KV. It
 relies on U-Boot for the controller's clock and pins. The weather app keeps its
 settings there. `cmd/flashtest` tests it on two empty blocks.
@@ -83,6 +89,7 @@ bytes.
 | Turn one with the 2D engine | 1.1 ms, the CPU is busy for 0.25 ms of it |
 | Decode a JPEG of 640x480 with Go's `image/jpeg` | 25.6 ms |
 | Decode one of 1280x720 | 71.9 ms |
+| Receive from a webcam, up to 1920x1080 | about 28 pictures a second (`cmd/camtest`) |
 | Download over Wi-Fi, with tiny_aic8800 | about 500 KB/s |
 
 The weather app scrolls at the display's 60 frames per second, with 2.2 ms of work

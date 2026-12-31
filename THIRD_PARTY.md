@@ -9,6 +9,9 @@ under the BSD 3-clause license, see [licenses/tinygo.txt](licenses/tinygo.txt):
 - the runtime, interrupt and machine files in `tinygo/src`, where they follow
   TinyGo's files for other chips
 
+`camera/jpeg` is a copy of the decoder in Go 1.27's `image/jpeg`, changed to use its
+memory again. Go is under the BSD 3-clause license, see [licenses/go.txt](licenses/go.txt).
+
 `tools/mkroot.sh` combines them with the TinyGo that you have installed, so
 programs also contain what TinyGo itself puts in.
 
@@ -23,6 +26,7 @@ values and the order of steps come from reading these:
 | `display/panel.go` | Linux's `tc358762` and `dw-mipi-dsi` drivers | GPL 2.0 |
 | `display/rga.go`, `rgacmd.go` | Linux's `rockchip-rga` driver | GPL 2.0 |
 | `flash/fspi.go` | Linux's `spi-rockchip-sfc.c` | GPL 2.0 |
+| `usb/stream_rk3506.go` | Linux's `dwc2` driver, for the lists of transfers | GPL 2.0 or BSD 3-clause |
 | `usb/dwc2.go` | clock and PHY settings in Rockchip's Linux | GPL 2.0 |
 
 The code was written for this project in Go.

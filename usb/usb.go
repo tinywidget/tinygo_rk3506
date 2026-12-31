@@ -78,6 +78,7 @@ type Endpoint struct {
 	Address   uint8 // bit 7 is set if the device sends
 	Type      uint8
 	MaxPacket int
+	Extra     int // packets per eighth of a millisecond beyond the first, for isochronous ones
 }
 
 type Interface struct {
@@ -97,6 +98,7 @@ type Device struct {
 	Class        uint8
 	ConfigValue  uint8 // what Configure sends
 	Interfaces   []Interface
+	Config       []byte // the whole configuration descriptor
 	Manufacturer string
 	Name         string
 	Err          error // why the rest isn't filled in, or a hub's devices are missing
@@ -174,7 +176,7 @@ func (d *Device) identify() error {
 	if err := d.descriptor(2, 0, 0, config); err != nil {
 		return err
 	}
-	d.ConfigValue = config[5]
+	d.Config, d.ConfigValue = config, config[5]
 	var err error
 	d.Interfaces, err = parseConfig(config)
 	return err
@@ -196,7 +198,7 @@ func parseConfig(b []byte) ([]Interface, error) {
 			list = append(list, Interface{Number: b[2], Alternate: b[3], Class: b[5], SubClass: b[6], Protocol: b[7]})
 		case b[1] == 5 && n >= 7 && len(list) > 0:
 			i := &list[len(list)-1]
-			i.Endpoints = append(i.Endpoints, Endpoint{Address: b[2], Type: b[3] & 3, MaxPacket: int(le16(b[4:]) & 0x7FF)})
+			i.Endpoints = append(i.Endpoints, Endpoint{Address: b[2], Type: b[3] & 3, MaxPacket: int(le16(b[4:]) & 0x7FF), Extra: int(b[5] >> 3 & 3)})
 		}
 		b = b[n:]
 	}
@@ -282,6 +284,11 @@ func (d *Device) text(number uint8) string {
 func (d *Device) Configure() error {
 	d.pids = [2][16]uint32{} // pidData0, as in the device
 	return d.request(0x00, 9, uint16(d.ConfigValue), 0)
+}
+
+// SetInterface chooses one of the ways in which an interface can work.
+func (d *Device) SetInterface(number, alternate uint8) error {
+	return d.request(0x01, 11, uint16(alternate), uint16(number))
 }
 
 // Send writes data to a bulk endpoint. It doesn't mark the end: a device that
