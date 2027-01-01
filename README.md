@@ -5,7 +5,8 @@ cores), for the Luckfox Lyra Zero W. For TinyGo 0.45.0.
 
 **Status:** goroutines, floating point, garbage collection, sleep, the MMU with
 caches, and crash messages work on the board and in QEMU's Cortex-A7. There is
-no `machine` support yet, no interrupts, and only one core is used.
+no `machine` support yet, and only one core is used. `irq` calls functions for the
+chip's interrupts; on the board only.
 
 `display` draws on an 800x480 Raspberry Pi 7" display at 60 frames per second,
 with two pictures in RGB565. Tested with a Waveshare one that works like it
@@ -17,16 +18,20 @@ an upright 480x800 picture onto the display when that stands on its side.
 `OpenTurner` does the same with the chip's 2D engine (RGA2), in 1.1 ms instead of
 3.3 for the whole picture. `cmd/rgatest` checks and measures that.
 
-`usb` is a USB host for the port that the board's hub and Wi-Fi chip (an
-AIC8800DC) are on. It polls, and does control and bulk transfers with
-high-speed devices. The driver for the chip has its own repository,
-[tiny_aic8800](https://github.com/tinywidget/tiny_aic8800). With it, Go's `net` works over Wi-Fi.
+`usb` is a USB 2.0 host for the port that the board's hub and Wi-Fi chip (an
+AIC8800DC) are on. It does all four kinds of transfer, several at a time, also with
+full-speed and low-speed devices behind a hub, and notices what is plugged in and out
+(`Host.Watch`). So Wi-Fi, a camera, a mouse and a game controller work together.
+Isochronous transfers are for receiving only. The driver for the Wi-Fi chip has its own
+repository, [tiny_aic8800](https://github.com/tinywidget/tiny_aic8800). With it, Go's
+`net` works over Wi-Fi. The one for keyboards, mice and controllers is in
+[TinyWidget](https://github.com/tinywidget/tinywidget).
 
 `camera` receives pictures from a USB webcam that sends JPEG ("UVC, MJPEG"), and
-`camera/jpeg` decodes them without using new memory for each. The USB controller
-fills a ring of 32 ms by itself, so a program has to call `Poll` or `Next` at least
-every 30 ms. Nothing else on the USB port works meanwhile, Wi-Fi included. Tried with
-an EMEET SmartCam C960: `cmd/camtest` counts its pictures.
+`camera/jpeg` decodes them without using new memory for each. The camera sends each piece
+only once, so an interrupt handler collects them, 8000 times a second. A program has to
+call `Poll` or `Next` at least every 60 ms. Tried with an EMEET SmartCam C960:
+`cmd/camtest` counts its pictures.
 
 `flash` reads, erases and writes the board's own flash, a Winbond W25N02KV. It
 relies on U-Boot for the controller's clock and pins. The weather app keeps its

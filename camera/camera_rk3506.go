@@ -11,7 +11,7 @@ import (
 	"tinygo_rk3506/usb"
 )
 
-// Camera is a connected camera. While it runs, nothing else can use the bus.
+// Camera is a connected camera.
 type Camera struct {
 	assembler
 	Name  string
@@ -22,18 +22,30 @@ type Camera struct {
 	stream *usb.Stream
 }
 
-// Find returns the first camera on the bus.
+// Find resets the bus and returns the first camera there. If others use the bus
+// too, get the devices with usb.Host.Watch, and use Open.
 func Find(h *usb.Host) (*Camera, error) {
 	list, err := h.Devices()
 	if err != nil {
 		return nil, err
 	}
 	for _, d := range list {
-		if f, ok := parse(d.Config); ok && d.Err == nil {
-			return &Camera{assembler: newAssembler(), Name: d.Name, Sizes: f.sizes, dev: d, f: f}, d.Configure()
+		if c, err := Open(d); err != ErrNoCamera {
+			return c, err
 		}
 	}
-	return nil, errors.New("camera: none found")
+	return nil, ErrNoCamera
+}
+
+var ErrNoCamera = errors.New("camera: none found")
+
+// Open gets a device ready if it is a camera. Otherwise it returns ErrNoCamera.
+func Open(d *usb.Device) (*Camera, error) {
+	f, ok := parse(d.Config)
+	if !ok || d.Err != nil {
+		return nil, ErrNoCamera
+	}
+	return &Camera{assembler: newAssembler(), Name: d.Name, Sizes: f.sizes, dev: d, f: f}, d.Configure()
 }
 
 // KeepRate says whether pictures come at the full rate also when there is
@@ -49,7 +61,8 @@ func (c *Camera) KeepRate(on bool) error {
 	return c.dev.ControlOut(0x21, 1, 3<<8, uint16(c.f.terminal)<<8|uint16(c.f.control), slower)
 }
 
-// Start starts the pictures. From then on, Poll has to be called every 30 ms.
+// Start starts the pictures. From then on, Poll or Next has to be called at
+// least every 60 ms.
 func (c *Camera) Start(s Size) error {
 	if err := c.Stop(); err != nil {
 		return err
@@ -97,7 +110,7 @@ func (c *Camera) Start(s Size) error {
 func (c *Camera) Poll() {
 	if c.stream != nil {
 		c.stream.Read(c.add)
-		c.Late = c.stream.Restarts
+		c.Late = c.stream.Lost()
 	}
 }
 
@@ -111,6 +124,9 @@ func (c *Camera) Next(timeout time.Duration) ([]byte, error) {
 		c.Poll()
 		if p := c.take(); p != nil {
 			return p, nil
+		}
+		if c.dev.Gone() {
+			return nil, usb.ErrGone
 		}
 		if time.Since(start) > timeout {
 			return nil, errors.New("camera: no picture in time")
@@ -126,6 +142,9 @@ func (c *Camera) Stop() error {
 		if err != nil {
 			return err
 		}
+	}
+	if c.dev.Gone() {
+		return nil
 	}
 	return c.dev.SetInterface(c.f.stream, 0)
 }

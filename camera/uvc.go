@@ -64,7 +64,7 @@ type Stats struct {
 	Pictures int
 	Damaged  int // not complete, or with errors
 	Skipped  int // whole, but another came before Next was called
-	Late     int // times that Poll was called too late, which loses data
+	Late     int // eighths of a millisecond in which nothing could be received
 }
 
 // assembler makes pictures from what arrives.

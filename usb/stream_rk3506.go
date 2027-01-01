@@ -7,203 +7,219 @@ import (
 	"runtime/volatile"
 	"time"
 	"unsafe"
+
+	"tinygo_rk3506/irq"
 )
 
-// Registers for the lists that the controller works through by itself. They
-// are also for channel 1, which only streams use.
 const (
-	longest = 30 * time.Millisecond // between two calls of Read; a round takes 32
+	number = 32 + 79 // of the controller's interrupt
 
-	hflbaddr = dwc2 + 0x41C
-	hcchar1  = dwc2 + 0x520
-	hcsplt1  = dwc2 + 0x524
-	hcint1   = dwc2 + 0x528
-	hctsiz1  = dwc2 + 0x530
-	hcdma1   = dwc2 + 0x534
-
-	hcfgLists    = 1 << 23         // transfers come from lists
-	hcfgSchedule = 1<<26 | 3<<24   // and the schedule is one of 64 frames
-	slots        = 256             // of an eighth of a millisecond
-	perLine      = cacheLine / 8   // entries in a cache line
-	slotWaiting  = uint32(1 << 31) // the controller has yet to do it
-	slotFailed   = uint32(3 << 28)
+	intFrame = 1 << 3      // in gintsts: the next eighth of a millisecond began
+	frames   = 0x3FFF      // hfnum counts up to here
+	pieces   = 512         // that can wait for Read; a power of two
+	gap      = 0xFFFF      // in place of a piece: something was missed
+	damaged  = 1 << 31     // in filled, beside the piece's number and size
+	first    = dwc2 + 0x20 // channel 1
 )
 
-// Stream receives from an isochronous endpoint without a break. The controller
-// fills a ring of 32 ms by itself, so Read has to be called more often.
+// Stream receives from an isochronous endpoint without a break: the device
+// sends up to three packets every eighth of a millisecond, and only once.
 //
-// While a Stream is open, nothing else can use the bus.
+// Two channels take turns, because one has to be ready before the other is
+// done. That is the work of an interrupt handler. What it has received waits
+// for Read.
 type Stream struct {
-	list  []uint32 // two words for each slot: state and address
-	bufs  []byte
-	size  int // of a slot's data
-	step  int // from one slot's data to the next
-	char  uint32
-	pid   uint32
-	next  int // the next slot to read, or -1 while that isn't known
-	stale int // the line of slots whose data may be old when it comes, or -1
-	read  time.Time
-	keep  [][]byte
+	dev        *Device
+	size, step int // of a piece, and from one to the next
+	char, tsiz uint32
+	bufs       []byte
+	keep       []byte
 
-	Restarts int // how often Read came too late, and data were lost
+	// Rings, each with one side in the handler and one in Read. The counts
+	// only grow.
+	free                [pieces]uint16
+	filled              [pieces * 2]uint32
+	freeIn, freeOut     volatile.Register32
+	filledIn, filledOut volatile.Register32
+
+	// Of the handler.
+	last  uint32
+	armed [2]bool // the channels for even and odd frames
+	piece [2]int  // what they fill, or -1
+	full  bool
+	lost  volatile.Register32
 }
 
-func aligned(size, to int) (b, all []byte) {
-	all = make([]byte, size+to)
-	skip := int(-uintptr(unsafe.Pointer(&all[0])) % uintptr(to))
-	return all[skip : skip+size], all
-}
+var current *Stream
 
 // OpenStream starts to receive. The endpoint's interface has to be set before.
+// There can be one Stream at a time.
 func (d *Device) OpenStream(e Endpoint) (*Stream, error) {
 	if e.Type != Isochronous || e.Address&0x80 == 0 || e.MaxPacket == 0 || e.Extra > 2 || d.Speed != High {
 		return nil, errEndpoint
 	}
-	if load(ghwcfg4)>>30&1 == 0 {
-		return nil, errors.New("usb: the controller can't work from lists")
+	if d.gone {
+		return nil, ErrGone
 	}
-	s := &Stream{size: e.MaxPacket * (e.Extra + 1), pid: [3]uint32{pidData0, pidData1, 1}[e.Extra]}
+	if current != nil && current.dev.gone { // and nobody closed it
+		if err := current.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if current != nil {
+		return nil, errors.New("usb: there is a stream already")
+	}
+	s := &Stream{dev: d, size: e.MaxPacket * (e.Extra + 1)}
 	s.step = (s.size + cacheLine - 1) &^ (cacheLine - 1)
-	list, keep := aligned(slots*8, 4096)
-	s.list = unsafe.Slice((*uint32)(unsafe.Pointer(&list[0])), slots*2)
-	frames, keep2 := aligned(64*4, 4096)
-	bufs, keep3 := aligned(slots*s.step, 4096)
-	s.bufs, s.keep = bufs, [][]byte{keep, keep2, keep3}
-
-	schedule := unsafe.Slice((*uint32)(unsafe.Pointer(&frames[0])), 64)
-	for i := range schedule {
-		schedule[i] = 1 << 1 // channel 1 in every frame
-	}
-	at := uintptr(unsafe.Pointer(&frames[0]))
-	dcacheClean(at, at+64*4)
+	s.bufs, s.keep = aligned(pieces*s.step, cacheLine)
 	// Nothing in the cache may be written back over what comes.
-	b := uintptr(unsafe.Pointer(&bufs[0]))
-	dcacheClean(b, b+uintptr(len(bufs)))
-	dcacheDiscard(b, b+uintptr(len(bufs)))
-
+	b := uintptr(unsafe.Pointer(&s.bufs[0]))
+	dcacheClean(b, b+uintptr(len(s.bufs)))
+	for i := range s.free {
+		s.free[i] = uint16(i)
+	}
+	s.freeIn.Set(pieces)
+	s.piece = [2]int{-1, -1}
 	s.char = uint32(e.MaxPacket) | uint32(e.Address&15)<<11 | 1<<15 | Isochronous<<18 |
 		uint32(e.Extra+1)<<20 | uint32(d.Address)<<22
-	store(hflbaddr, uint32(at))
-	change(hcfg, hcfgSchedule, hcfgLists)
-	change(hcfg, 0, hcfgSchedule)
-	s.start()
+	s.tsiz = [3]uint32{pidData0, pidData1, 1}[e.Extra]<<29 | uint32(e.Extra+1)<<19 | uint32(s.size)
+	s.last = load(hfnum) & frames
+	current = s
+	irq.Handle(number, frame)
+	store(gintsts, intFrame)
+	store(gintmsk, intFrame)
+	change(gahbcfg, 0, 1)
 	return s, nil
 }
 
-func (s *Stream) start() {
-	for i := 0; i < slots; i += perLine {
-		s.offer(i)
+// frame is called at the start of each eighth of a millisecond.
+func frame() {
+	store(gintsts, intFrame)
+	s := current
+	if s == nil {
+		return
 	}
-	s.next, s.stale, s.read = -1, -1, time.Now()
-	store(hcint1, 0x3FFF)
-	store(hcsplt1, 0)
-	store(hctsiz1, s.pid<<29|(slots-1)<<8|0xFF)
-	store(hcdma1, uint32(uintptr(unsafe.Pointer(&s.list[0]))))
-	store(hcchar1, s.char|chEnable)
-}
-
-func (s *Stream) line(i int) (start, end uintptr) {
-	start = uintptr(unsafe.Pointer(&s.list[i*2]))
-	return start, start + cacheLine
-}
-
-// offer gives a cache line of slots, from i on, to the controller.
-func (s *Stream) offer(i int) {
-	for j := i; j < i+perLine; j++ {
-		s.list[j*2+1] = uint32(uintptr(unsafe.Pointer(&s.bufs[j*s.step])))
-		volatile.StoreUint32(&s.list[j*2], slotWaiting|uint32(s.size))
+	now := load(hfnum) & frames
+	passed := (now - s.last) & frames
+	if passed == 0 {
+		return
 	}
-	dcacheClean(s.line(i))
-}
+	// One channel is busy with this frame. The other had the one before and
+	// gets the next.
+	next := (now + 1) & 1
+	if passed > 1 { // the handler came too late, and both are done
+		s.collect(s.last & 1)
+		s.collect((s.last + 1) & 1)
+		s.lost.Set(s.lost.Get() + passed - 1)
+		s.push(gap | damaged)
+	} else {
+		s.collect(next)
+	}
+	s.last = now
 
-// begun returns whether the controller has done any of a line's slots.
-func (s *Stream) begun(i int) bool {
-	dcacheDiscard(s.line(i))
-	for j := i; j < i+perLine; j++ {
-		if s.state(j)&slotWaiting == 0 {
-			return true
+	if s.piece[next] < 0 {
+		out := s.freeOut.Get()
+		if out == s.freeIn.Get() { // Read wasn't called for too long
+			s.lost.Set(s.lost.Get() + 1)
+			if !s.full {
+				s.full = true
+				s.push(gap | damaged)
+			}
+			return
 		}
+		s.piece[next] = int(s.free[out%pieces])
+		s.freeOut.Set(out + 1)
+		s.full = false
 	}
-	return false
+	ch := first + uintptr(next)*0x20
+	store(ch+hcint, 0x3FFF)
+	store(ch+hcsplt, 0)
+	store(ch+hctsiz, s.tsiz)
+	store(ch+hcdma, uint32(uintptr(unsafe.Pointer(&s.bufs[s.piece[next]*s.step]))))
+	store(ch+hcchar, s.char|next*chOddFrame|chEnable)
+	s.armed[next] = true
 }
 
-func (s *Stream) state(i int) uint32 { return volatile.LoadUint32(&s.list[i*2]) }
+// collect takes what a channel has received. If that is nothing, the channel
+// keeps its piece.
+func (s *Stream) collect(which uint32) {
+	if !s.armed[which] {
+		return
+	}
+	s.armed[which] = false
+	ch := first + uintptr(which)*0x20
+	why := load(ch + hcint)
+	if why&intHalted == 0 {
+		store(ch+hcchar, load(ch+hcchar)|chEnable|chDisable)
+		for i := 0; i < 100 && load(ch+hcint)&intHalted == 0; i++ {
+		}
+		s.push(gap | damaged)
+		return
+	}
+	n := max(s.size-int(load(ch+hctsiz)&0x7FFFF), 0)
+	entry := uint32(s.piece[which]) | uint32(n)<<16
+	if why&intDone == 0 {
+		entry |= damaged
+	} else if n == 0 {
+		return
+	}
+	s.piece[which] = -1
+	s.push(entry)
+}
 
-// Read calls f with the data of each slot that arrived, in order. ok is false
-// for a slot with an error, or for a gap. The data are only valid during the
-// call. Read doesn't wait.
+func (s *Stream) push(entry uint32) {
+	in := s.filledIn.Get()
+	if in-s.filledOut.Get() < uint32(len(s.filled)) {
+		volatile.StoreUint32(&s.filled[in%uint32(len(s.filled))], entry)
+		s.filledIn.Set(in + 1)
+	}
+}
+
+// Read calls f with each piece that arrived, in order. ok is false for one
+// with an error, or for a gap. The data are only valid during the call. Read
+// doesn't wait.
 func (s *Stream) Read(f func(data []byte, ok bool)) {
-	if load(hcint1)&intHalted != 0 { // it came to slots that weren't free yet
-		s.Restarts++
-		f(nil, false)
-		s.start()
-		return
-	}
-	// After a whole round without Read, the order of what is there isn't known.
-	now := time.Now()
-	if s.next >= 0 && now.Sub(s.read) > longest {
-		s.Restarts++
-		f(nil, false)
-		s.next = -1
-		for i := 0; i < slots; i += perLine {
-			s.offer(i)
+	for {
+		out := s.filledOut.Get()
+		if out == s.filledIn.Get() {
+			return
 		}
-	}
-	s.read = now
-	if s.next < 0 {
-		// The controller goes on where it is, not with slot 0. That is the line
-		// with data before one without.
-		for i := 0; i < slots; i += perLine {
-			after := (i + perLine) % slots
-			if s.begun(i) && !s.begun(after) {
-				// The line is in use and can't be given back now. When it comes
-				// around, a part of it is from this round.
-				s.next, s.stale = after, i
-				for j := (after + perLine) % slots; j != i; j = (j + perLine) % slots {
-					if s.begun(j) {
-						s.offer(j)
-					}
-				}
-				return
-			}
+		entry := volatile.LoadUint32(&s.filled[out%uint32(len(s.filled))])
+		s.filledOut.Set(out + 1)
+		i := int(entry & 0xFFFF)
+		if i == gap {
+			f(nil, false)
+			continue
 		}
-		return
-	}
-	// The controller writes to a slot's state when it is done. Give slots back
-	// only by whole cache lines, or the two would overwrite each other.
-	for range slots / perLine {
-		i := s.next
-		dcacheDiscard(s.line(i))
-		for j := i; j < i+perLine; j++ {
-			if s.state(j)&slotWaiting != 0 {
-				return
-			}
-		}
-		for j := i; j < i+perLine; j++ {
-			st := s.state(j)
-			n := s.size - int(st&0xFFF)
-			b := s.bufs[j*s.step:][:s.step]
-			at := uintptr(unsafe.Pointer(&b[0]))
-			dcacheDiscard(at, at+uintptr(s.step))
-			f(b[:max(n, 0)], st&slotFailed == 0 && n >= 0 && i != s.stale)
-		}
-		if i == s.stale {
-			s.stale = -1
-		}
-		s.offer(i)
-		s.next = (i + perLine) % slots
+		b := s.bufs[i*s.step:][:s.step]
+		at := uintptr(unsafe.Pointer(&b[0]))
+		dcacheDiscard(at, at+uintptr(s.step))
+		f(b[:entry>>16&0x7FFF], entry&damaged == 0)
+		in := s.freeIn.Get()
+		s.free[in%pieces] = uint16(i)
+		s.freeIn.Set(in + 1)
 	}
 }
 
-// Close stops the stream, and the bus is free for other things again.
+// Lost is how many eighths of a millisecond passed without receiving.
+func (s *Stream) Lost() int { return int(s.lost.Get()) }
+
+// Close stops the stream.
 func (s *Stream) Close() error {
-	var err error
-	if load(hcchar1)&chEnable != 0 {
-		store(hcchar1, load(hcchar1)|chEnable|chDisable)
-		if !waitFor(hcint1, intHalted, intHalted, 10*time.Millisecond) {
-			err = errors.New("usb: the controller doesn't stop")
+	if current != s {
+		return nil
+	}
+	store(gintmsk, 0)
+	current = nil
+	time.Sleep(time.Millisecond) // both channels are done
+	for ch := first; ch <= first+0x20; ch += 0x20 {
+		if load(ch+hcchar)&chEnable == 0 {
+			continue
+		}
+		store(ch+hcchar, load(ch+hcchar)|chEnable|chDisable)
+		if !waitFor(ch+hcint, intHalted, intHalted, 10*time.Millisecond) {
+			return errors.New("usb: the controller doesn't stop")
 		}
 	}
-	change(hcfg, hcfgLists|hcfgSchedule, 0)
-	return err
+	return nil
 }

@@ -108,6 +108,7 @@ map:
     blo 2b
     bx lr
 
+.weak a7_irq
 .section .text.vectors, "ax"
 .balign 32
 vectors:
@@ -139,8 +140,26 @@ on_data:
     sub r1, lr, #8
     b dfault
 on_irq:
-    mov r0, #6
-    sub r1, lr, #4
+    // a7_irq is in package irq. The registers that it may use are saved here,
+    // also those for floating point, because copying memory uses them.
+    sub lr, lr, #4
+    push {r0-r3, r12, lr}
+    vpush {d0-d7}
+    vpush {d16-d31}
+    vmrs r0, fpscr
+    push {r0, r1}
+    ldr r0, =a7_irq
+    cmp r0, #0
+    beq 1f
+    blx r0
+    pop {r0, r1}
+    vmsr fpscr, r0
+    vpop {d16-d31}
+    vpop {d0-d7}
+    clrex                           // what was interrupted may be an atomic operation
+    ldmfd sp!, {r0-r3, r12, pc}^
+1:  mov r0, #6                      // the program has no such package
+    mov r1, #0
     b dfault
 on_fiq:
     mov r0, #7
@@ -173,6 +192,20 @@ a7_irqoff:
 .type a7_irqrestore, %function
 a7_irqrestore:
     msr cpsr_c, r0
+    bx lr
+
+.section .text.a7_irqon, "ax"
+.global a7_irqon
+.type a7_irqon, %function
+a7_irqon:
+    cpsie i
+    bx lr
+
+.section .text.a7_cpsr, "ax"
+.global a7_cpsr
+.type a7_cpsr, %function
+a7_cpsr:
+    mrs r0, cpsr
     bx lr
 
 // a7_dcache_clean(start, end) writes cached data back to RAM, so that devices

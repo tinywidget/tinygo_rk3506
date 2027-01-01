@@ -2,12 +2,15 @@
 // Luckfox Lyra Zero W that one goes to a hub, which the Wi-Fi and Bluetooth
 // chip is connected to.
 //
-// It works by polling and does one transfer at a time, so only one goroutine
-// may use a Host and its devices.
+// Goroutines can use different devices at the same time. Waiting is done with
+// time.Sleep, so a goroutine that works for long has to let the others run.
 package usb
 
 import (
 	"errors"
+	"slices"
+	"strconv"
+	"sync"
 	"time"
 )
 
@@ -15,7 +18,8 @@ var (
 	ErrStall   = errors.New("usb: the device refused the request")
 	ErrTimeout = errors.New("usb: no answer in time")
 	ErrBus     = errors.New("usb: transmission error")
-	ErrSplit   = errors.New("usb: slower devices behind a hub aren't supported")
+	ErrNothing = errors.New("usb: the device has nothing to say")
+	ErrGone    = errors.New("usb: the device was disconnected")
 	errShort   = errors.New("usb: the answer is too short")
 
 	errEndpoint = errors.New("usb: wrong endpoint or buffer size")
@@ -57,6 +61,7 @@ type pipe struct {
 	maxPacket int
 	speed     Speed
 	pid       uint32
+	hub, port uint8 // of the hub that translates for a slower device, or 0
 }
 
 // bus is the controller. transfer returns the number of bytes moved, which for
@@ -71,7 +76,8 @@ type bus interface {
 // Host is a started controller.
 type Host struct {
 	bus  bus
-	next uint8 // last address given out
+	mu   sync.Mutex // held while looking for devices
+	list []*Device
 }
 
 type Endpoint struct {
@@ -103,42 +109,80 @@ type Device struct {
 	Name         string
 	Err          error // why the rest isn't filled in, or a hub's devices are missing
 
-	host *Host
-	ep0  int           // largest packet of endpoint 0
-	pids [2][16]uint32 // next packet ID by endpoint, for sending and receiving
+	host         *Host
+	hub, hubPort uint8 // as in pipe
+	gone         bool
+	mu           sync.Mutex    // held during a request
+	ep0          int           // largest packet of endpoint 0
+	pids         [2][16]uint32 // next packet ID by endpoint, for sending and receiving
+	ports        []port        // of a hub
 }
 
+// Gone returns whether the device was disconnected, or the bus was reset.
+func (d *Device) Gone() bool { return d.gone }
+
 // Devices resets the bus and returns what is connected, hubs included. A hub
-// comes before what is connected to it. Devices from an earlier call stop
-// working.
+// comes before what is connected to it. Devices from before stop working.
 func (h *Host) Devices() ([]*Device, error) {
-	h.next = 0
-	return h.add(nil, "1", h.bus.resetPort)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, d := range h.list {
+		d.gone = true
+	}
+	h.list = nil
+	_, err := h.add(nil, 0, h.bus.resetPort)
+	return slices.Clone(h.list), err
 }
 
 // add resets a port and sets up the device there, if any, and what is behind
 // it. An error means that the port doesn't work.
-func (h *Host) add(list []*Device, port string, reset func() (Speed, bool, error)) ([]*Device, error) {
+func (h *Host) add(at *Device, port int, reset func() (Speed, bool, error)) (*Device, error) {
 	speed, ok, err := reset()
 	if err != nil || !ok {
-		return list, err
+		return nil, err
 	}
-	d := &Device{Port: port, Speed: speed, host: h, ep0: 64}
+	d := h.device(at, port, speed)
 	d.Err = d.identify()
 	// If the AIC8800DC was in use before the reset, it still takes its new
 	// address, but then leaves the bus and comes back. Wait for that.
-	for start := time.Now(); d.Err != nil && d.Err != ErrSplit && time.Since(start) < 2*time.Second; {
+	for start := time.Now(); d.Err != nil && time.Since(start) < 2*time.Second; {
 		time.Sleep(100 * time.Millisecond) // also lets the plug settle
 		if speed, ok, err = reset(); err == nil && ok {
-			d = &Device{Port: port, Speed: speed, host: h, ep0: 64}
+			d = h.device(at, port, speed)
 			d.Err = d.identify()
 		}
 	}
-	list = append(list, d)
+	h.list = append(h.list, d)
 	if d.Err == nil && d.Class == 9 {
-		list, d.Err = h.addHub(list, d)
+		d.Err = h.addHub(d)
 	}
-	return list, nil
+	return d, nil
+}
+
+// device returns one that isn't set up yet, at a port of a hub or, if that is
+// nil, of the controller.
+func (h *Host) device(at *Device, port int, speed Speed) *Device {
+	d := &Device{Port: "1", Speed: speed, host: h, ep0: 64}
+	if at != nil {
+		d.Port = at.Port + "." + strconv.Itoa(port)
+		if speed != High {
+			d.hub, d.hubPort = at.hub, at.hubPort
+			if at.Speed == High {
+				d.hub, d.hubPort = at.Address, uint8(port)
+			}
+		}
+	}
+	return d
+}
+
+// free returns an address that no device has, or 0.
+func (h *Host) free() uint8 {
+	for a := uint8(1); a < 128; a++ {
+		if !slices.ContainsFunc(h.list, func(d *Device) bool { return d.Address == a }) {
+			return a
+		}
+	}
+	return 0
 }
 
 func (d *Device) identify() error {
@@ -153,11 +197,13 @@ func (d *Device) identify() error {
 	if d.ep0 < 8 || d.ep0 > 64 {
 		return errors.New("usb: bad packet size")
 	}
-	addr := d.host.next + 1
+	addr := d.host.free()
+	if addr == 0 {
+		return errors.New("usb: too many devices")
+	}
 	if err := d.request(0x00, 5, uint16(addr), 0); err != nil {
 		return err
 	}
-	d.host.next = addr
 	d.Address = addr
 	time.Sleep(10 * time.Millisecond) // it has 2 ms to change over
 	if err := d.descriptor(1, 0, 0, b[:]); err != nil {
@@ -223,21 +269,49 @@ func (d *Device) control(requestType, request uint8, value, index uint16, data [
 	}
 	setup := [8]byte{requestType, request, byte(value), byte(value >> 8),
 		byte(index), byte(index >> 8), byte(len(data)), byte(len(data) >> 8)}
-	in := requestType&0x80 != 0
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for try := 1; ; try++ {
+		n, err = d.tryControl(setup[:], requestType&0x80 != 0, data)
+		if err != ErrBus || try == 3 || d.Speed == High || d.gone {
+			return n, err
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (d *Device) tryControl(setup []byte, in bool, data []byte) (n int, err error) {
 	const timeout = time.Second
-	p := pipe{addr: d.Address, kind: Control, maxPacket: d.ep0, speed: d.Speed, pid: pidSetup}
-	if _, err = d.host.bus.transfer(&p, setup[:], timeout); err != nil {
+	p := d.pipe(0, Control, d.ep0)
+	p.pid = pidSetup
+	if _, err = d.transfer(&p, setup, timeout); err != nil {
 		return 0, err
 	}
 	if len(data) > 0 {
 		p.pid, p.in = pidData1, in
-		if n, err = d.host.bus.transfer(&p, data, timeout); err != nil {
+		if n, err = d.transfer(&p, data, timeout); err != nil {
 			return n, err
 		}
 	}
 	// An empty packet the other way ends it.
 	p.pid, p.in = pidData1, !in || len(data) == 0
-	_, err = d.host.bus.transfer(&p, nil, timeout)
+	_, err = d.transfer(&p, nil, timeout)
+	return n, err
+}
+
+func (d *Device) pipe(address, kind uint8, maxPacket int) pipe {
+	return pipe{addr: d.Address, ep: address & 15, in: address&0x80 != 0, kind: kind, maxPacket: maxPacket,
+		speed: d.Speed, hub: d.hub, port: d.hubPort}
+}
+
+func (d *Device) transfer(p *pipe, data []byte, timeout time.Duration) (int, error) {
+	if d.gone {
+		return 0, ErrGone
+	}
+	n, err := d.host.bus.transfer(p, data, timeout)
+	if err != nil && d.gone {
+		err = ErrGone
+	}
 	return n, err
 }
 
@@ -312,13 +386,36 @@ func (d *Device) Receive(e Endpoint, data []byte, timeout time.Duration) (int, e
 }
 
 func (d *Device) bulk(e Endpoint, data []byte, timeout time.Duration) (int, error) {
-	if e.Type != Bulk || e.MaxPacket == 0 {
+	if e.Type != Bulk {
+		return 0, errEndpoint
+	}
+	return d.move(e, data, timeout)
+}
+
+func (d *Device) move(e Endpoint, data []byte, timeout time.Duration) (int, error) {
+	if e.MaxPacket == 0 {
 		return 0, errEndpoint
 	}
 	pid := &d.pids[e.Address>>7][e.Address&15]
-	p := pipe{addr: d.Address, ep: e.Address & 15, in: e.Address&0x80 != 0, kind: Bulk,
-		maxPacket: e.MaxPacket, speed: d.Speed, pid: *pid}
-	n, err := d.host.bus.transfer(&p, data, timeout)
+	p := d.pipe(e.Address, e.Type, e.MaxPacket)
+	p.pid = *pid
+	n, err := d.transfer(&p, data, timeout)
 	*pid = p.pid
 	return n, err
+}
+
+// Interrupt moves data to or from an interrupt endpoint. It returns ErrNothing
+// if the device has nothing to say, or doesn't take data now. For reading, the
+// length of data has to be a multiple of the packet size.
+func (d *Device) Interrupt(e Endpoint, data []byte) (int, error) {
+	if e.Type != Interrupt || e.MaxPacket == 0 || e.Address&0x80 != 0 && (len(data) == 0 || len(data)%e.MaxPacket != 0) {
+		return 0, errEndpoint
+	}
+	return d.move(e, data, 20*time.Millisecond)
+}
+
+// Resume makes an endpoint go on after ErrStall.
+func (d *Device) Resume(e Endpoint) error {
+	d.pids[e.Address>>7][e.Address&15] = pidData0
+	return d.request(0x02, 1, 0, uint16(e.Address))
 }
